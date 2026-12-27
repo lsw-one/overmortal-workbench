@@ -1,4 +1,4 @@
-# Aether · 游戏日常工作台
+# Aether · 一念逍遥游戏日常工作台
 
 ![Python Version](https://img.shields.io/badge/python-3.10+-blue.svg)
 ![PySide6](https://img.shields.io/badge/PySide6-6.x-green.svg)
