@@ -1,0 +1,14 @@
+# 本机配置（含账号密码 / 本机模拟器路径），禁止入库
+config.json
+config.json.tmp
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 运行时自动生成的补丁着色器
+_glass_shaders/
+
+# 开发调试产物
+debug/
+screenshots/
