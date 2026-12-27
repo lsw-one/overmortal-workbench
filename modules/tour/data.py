@@ -87,7 +87,7 @@ TOUR_STEPS = (
     {
         "key": "finish",
         "title": "引导完成",
-        "body": "之后可随时点击左侧栏底部的「使用说明」重新查看引导，或阅读程序目录里的《使用说明.md》了解全部细节。",
+        "body": "之后可随时点击左侧栏底部的「使用说明」重新查看引导，或阅读程序目录里的《README.md》了解全部细节。",
         "target": "tour_entry",
         "nav": ("welfare_page", "dashboard"),
         "next_label": "完成",
