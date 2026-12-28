@@ -5,8 +5,8 @@ from datetime import date, datetime, timedelta
 
 from ..config_store import read_config, write_config
 
-# 业务日从 08:00 起算：每日任务每天 08:00 更新，每周任务周一 08:00 更新
-RESET_HOUR = 8
+# 业务日从 0:00 起算：每日任务每天 0:00 更新，每周任务周一 0:00 更新
+RESET_HOUR = 0
 
 # 完成记录最长保留天数（含今天），更早的记录在加载/保存时自动清理
 HISTORY_MAX_DAYS = 31
@@ -23,7 +23,7 @@ def task_key(platform_name: str, title: str) -> str:
 
 
 def logical_today(now: datetime | None = None) -> date:
-    """当前所属业务日的日期：08:00 前仍归前一天。"""
+    """当前所属业务日的日期：每天 0:00 起算新的业务日。"""
     now = now or datetime.now()
     return (now - timedelta(hours=RESET_HOUR)).date()
 

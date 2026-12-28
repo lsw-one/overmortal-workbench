@@ -167,7 +167,7 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
         self._layout_timer.setSingleShot(True)
         self._layout_timer.setInterval(16)
         self._layout_timer.timeout.connect(self._relayout)
-        # 跨天自动刷新（业务日 08:00 起算：每日任务 08:00 更新、每周任务周一 08:00 更新；标题日期按自然日零点刷新）
+        # 跨天自动刷新（业务日 0:00 起算：每日任务 0:00 更新、每周任务周一 0:00 更新；标题日期按自然日零点刷新）
         self._today = logical_today()
         self._real_today = date.today()
         self._day_timer = QTimer(self)
