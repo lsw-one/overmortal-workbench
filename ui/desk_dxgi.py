@@ -29,6 +29,10 @@ _ACCESS_LOST = 0x887A0026
 _NOT_FOUND = 0x887A0002
 _FMT_BGRA8 = 87  # DXGI_FORMAT_B8G8R8A8_UNORM（DuplicateOutput 源纹理格式，CopyResource 要求一致）
 _BIND_SHADER_RESOURCE = 0x8
+# 显示器拓扑变化（虚拟显示适配器被启用/禁用等）会让 Desktop Duplication 报 ACCESS_LOST，
+# 且随后几秒内重建可能持续失败；在这段时间内重试，成功后恢复 DXGI 路径而不是永久回退 BitBlt
+_RECOVER_SECONDS = 8.0
+_RECOVER_INTERVAL = 0.25
 
 
 class _RECT(ctypes.Structure):
@@ -151,7 +155,7 @@ class DxgiCapture(QObject):
 
     def _run(self) -> None:
         try:
-            if not self._setup():
+            if not self._setup() and not self._recover():
                 self.failed.emit()
                 return
             frame_info = (ctypes.c_ubyte * 256)()
@@ -177,21 +181,37 @@ class DxgiCapture(QObject):
                     self.frame_ready.emit()
                 elif u == _ACCESS_LOST:
                     self._release_stream()
-                    time.sleep(0.25)
-                    if not self._setup_stream():
-                        self._teardown()
-                        if not self._setup():
-                            self.failed.emit()
-                            return
+                    if not self._recover():
+                        self.failed.emit()
+                        return
                 elif u == _WAIT_TIMEOUT:
                     continue
                 else:
-                    self.failed.emit()
-                    return
+                    if not self._recover():
+                        self.failed.emit()
+                        return
         except Exception:  # noqa: BLE001 - COM 调用异常/崩溃时通知主线程回退 BitBlt
             self.failed.emit()
         finally:
             self._teardown()
+
+    def _recover(self) -> bool:
+        """重建 duplication；拓扑变化期间持续重试，成功返回 True，stop 或超时返回 False。"""
+        deadline = time.monotonic() + _RECOVER_SECONDS
+        first = bool(self._out1)
+        time.sleep(_RECOVER_INTERVAL)
+        while not self._stop.is_set():
+            if first:
+                first = False
+                if self._setup_stream():
+                    return True
+            self._teardown()
+            if self._setup():
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(_RECOVER_INTERVAL)
+        return False
 
     def _setup(self) -> bool:
         try:

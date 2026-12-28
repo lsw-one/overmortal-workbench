@@ -696,6 +696,16 @@ def _card_detail_point(ui: DeviceUI, card: UiNode, nodes: list[UiNode]) -> tuple
     return (int((x1 + x2) / 2), int(y1 + (bottom - y1) * 0.30))
 
 
+def _post_cards(ui: DeviceUI, nodes: list[UiNode]) -> list[UiNode]:
+    """帖子卡片：整行宽、足够高的可点击 Button。纯图/短帖的 desc 可能只有 1 个换行，
+    不能按换行数过滤（否则只配图或标题没有正文的帖子会被直接跳过）。"""
+    min_w = int(ui.width * 0.9)
+    return [
+        n for n in filter_nodes(nodes, clickable=True, cls="Button")
+        if n.rect[2] - n.rect[0] >= min_w and n.height >= 300 and n.desc.strip()
+    ]
+
+
 def _browse_posts(ui: DeviceUI, note, count: int = 3, stay: float = 3.0) -> None:
     visited = 0
     seen: set[str] = set()
@@ -703,9 +713,8 @@ def _browse_posts(ui: DeviceUI, note, count: int = 3, stay: float = 3.0) -> None
     while visited < count and swipes <= 5:
         nodes = ui.dump()
         cards = [
-            n for n in filter_nodes(nodes, clickable=True, cls="Button")
-            if n.desc.count("\n") >= 2 and n.height >= 300
-            and int(ui.height * 0.13) <= n.rect[1] < ui.height - 100
+            n for n in _post_cards(ui, nodes)
+            if int(ui.height * 0.13) <= n.rect[1] < ui.height - 100
         ]
         card = next((c for c in cards if c.desc[:40] not in seen), None)
         if card is None:
@@ -752,10 +761,7 @@ def _action_icons(ui: DeviceUI, card: UiNode, nodes: list[UiNode]) -> list[UiNod
 
 def _next_share_card(ui: DeviceUI, nodes: list[UiNode], seen: set[str]) -> tuple[UiNode, list[UiNode]] | None:
     """找下一张还没处理过、操作栏图标完整露出的帖子卡片。"""
-    cards = [
-        n for n in filter_nodes(nodes, clickable=True, cls="Button")
-        if n.desc.count("\n") >= 2 and n.height >= 300
-    ]
+    cards = _post_cards(ui, nodes)
     cards.sort(key=lambda n: n.rect[1])
     top, bottom = int(ui.height * 0.15), int(ui.height * 0.92)
     for card in cards:

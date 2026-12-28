@@ -50,6 +50,52 @@ def save_theme(theme: str) -> None:
     write_config(data)
 
 
+MATERIAL_DEFAULT = "acrylic"
+
+
+def load_material() -> str:
+    """上次选择的材质质感（liquid / frosted / acrylic），缺省为亚克力。"""
+    ui = read_config().get("ui")
+    material = ui.get("material") if isinstance(ui, dict) else None
+    return material if material in ("liquid", "frosted", "acrylic") else MATERIAL_DEFAULT
+
+
+def save_material(material: str) -> None:
+    data = read_config()
+    ui = data.get("ui") if isinstance(data.get("ui"), dict) else {}
+    ui["material"] = material if material in ("liquid", "frosted", "acrylic") else MATERIAL_DEFAULT
+    data["ui"] = ui
+    write_config(data)
+
+
+GLASS_DEFAULT = 50.0
+GLASS_PARAM_KEYS = ("alpha", "rim", "frost", "shadow")
+
+
+def _glass_value(raw: object) -> float:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return GLASS_DEFAULT
+    return max(0.0, min(100.0, value))
+
+
+def load_glass_params() -> dict[str, float]:
+    """外观页四个玻璃滑块（0..100，50 为默认），缺省全部 50。"""
+    ui = read_config().get("ui")
+    raw = ui.get("glass") if isinstance(ui, dict) else None
+    stored = raw if isinstance(raw, dict) else {}
+    return {key: _glass_value(stored.get(key)) for key in GLASS_PARAM_KEYS}
+
+
+def save_glass_params(params: dict) -> None:
+    data = read_config()
+    ui = data.get("ui") if isinstance(data.get("ui"), dict) else {}
+    ui["glass"] = {key: round(_glass_value(params.get(key)), 1) for key in GLASS_PARAM_KEYS}
+    data["ui"] = ui
+    write_config(data)
+
+
 BACKDROP_DEFAULT = 0.0
 
 

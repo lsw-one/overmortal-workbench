@@ -73,11 +73,15 @@ from modules.config_store import (
     load_backdrop_image,
     load_backdrop_restore,
     load_backdrop_veil,
+    load_glass_params,
+    load_material,
     load_onboarding_done,
     load_theme,
     save_backdrop,
     save_backdrop_veil,
     save_custom_backdrop,
+    save_glass_params,
+    save_material,
     save_theme,
 )
 from modules.outer_road import MODULE_ENABLED as OUTER_ROAD_ENABLED, MODULE_NAME as OUTER_ROAD_NAME
@@ -95,7 +99,7 @@ from modules.welfare.storage import logical_today
 INITIAL_W, INITIAL_H = 1440, 720
 MIN_WINDOW_H = 200.0
 ICON_PATH = Path(__file__).resolve().parent / "assets" / "icon.ico"
-APP_VERSION = "1.0"
+APP_VERSION = "1.1"
 
 
 class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication):
@@ -107,12 +111,15 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
             icon = QIcon(str(ICON_PATH))
             self.setWindowIcon(icon)
         self.mode = mode if mode in ("light", "dark") else "dark"
-        self.material = "acrylic"
+        self.material = load_material()
         self.glass_params = {key: 50.0 for key, _label in GLASS_SLIDERS}
+        self.glass_params.update(load_glass_params())
         self.glass_params["backdrop_veil"] = load_backdrop_veil()
         T.set_theme_mode(self.mode)
         T.set_material(self.material)
         T.reset_glass_params()
+        for key, _label in GLASS_SLIDERS:
+            T.set_glass_param(key, self.glass_params[key])
         # 自选背景图：存在时强制背景透明度 0，并停用桌面捕获（玻璃只折射软件背景）
         self.backdrop_image: QImage | None = None
         self.backdrop_image_rel: str | None = None
@@ -501,6 +508,7 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
         if material == self.material or material not in dict(MATERIALS):
             return
         self.material = material
+        save_material(material)
         T.set_material(material)
         self._rebuild()
 
@@ -517,6 +525,8 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
             T.set_glass_param(key, v)
             if key == "backdrop":
                 self._backdrop_save_timer.start()
+            else:
+                save_glass_params(self.glass_params)
         if self.scene is None:
             return
         if key in ("backdrop", "backdrop_veil"):
