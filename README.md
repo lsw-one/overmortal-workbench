@@ -1,4 +1,4 @@
-# overmortal-workbench · 一念逍遥游戏日常工作台
+# Aether · 一念逍遥游戏日常工作台
 
 ![Python Version](https://img.shields.io/badge/python-3.10+-blue.svg)
 ![PySide6](https://img.shields.io/badge/PySide6-6.x-green.svg)
@@ -32,6 +32,19 @@
 
 ## 启动方式与运行环境
 
+### 直接使用（推荐）
+
+1. 到 [Releases](https://github.com/lsw-one/overmortal-workbench/releases) 下载最新版本压缩包（`Aether.zip`）。
+2. 解压到任意普通目录（不要直接在压缩包内运行），双击 `Aether.exe` 即可启动，**无需安装 Python**。
+3. 首次运行若弹出 Windows SmartScreen「已保护你的电脑」，点「更多信息 → 仍要运行」即可（未签名程序的正常提示）。
+4. 运行环境：Windows 10 / 11（64 位）。
+
+- 配置、记录保存在 `Aether.exe` 同级的 `config.json`，`_glass_shaders/` 同样生成在 exe 同级目录；升级时保留 `config.json` 即可沿用账号与设置。
+- 压缩包内附带 `display_guard/`（按需启停 UU远程 / MuMu 虚拟显示适配器，避免与本工具持续抓屏冲突）及其中文说明 `README.md`，按需使用。
+- 关闭已打开的窗口后重新启动，新版程序才会生效。
+
+### 从源码运行（开发）
+
 - 双击程序目录下的 `run.bat` 即可启动（默认使用 `D:\conda\envs\game_tool\pythonw.exe` 后台运行 `proto2.py`）。
 - 若你的 Python 环境不在该路径，用记事本打开 `run.bat`，把顶部的 `DAILY_PYTHONW` 改成自己的 `pythonw.exe` 完整路径即可。
 - 也可以命令行直接运行：`pythonw.exe proto2.py`。
@@ -41,7 +54,7 @@
 pip install PySide6 liquid-glass-pyqt6==0.7.0 numpy Pillow opencv-python rapidocr-onnxruntime
 ```
 
-其中 `opencv-python` 与 `rapidocr-onnxruntime` 仅自动化功能使用；`liquid-glass-pyqt6` 需为 `0.7.0`。
+其中 `opencv-python` 与 `rapidocr-onnxruntime` 仅自动化功能使用；`liquid-glass-pyqt6` 需为 `0.7.0`；打包另需 `pyinstaller`。
 
 - 修改代码或更新文件后，需要关闭旧窗口并重新启动才会生效。
 
@@ -225,7 +238,7 @@ pip install PySide6 liquid-glass-pyqt6==0.7.0 numpy Pillow opencv-python rapidoc
 - **福利站提示「自动化需要电脑下载微信」**：安装并登录电脑版微信，必要时用「选择快捷方式…」指定小程序桌面快捷方式。
 - **识别偶尔失败 / 流程卡住**：检查分辨率与窗口是否被最小化/遮挡；域外古路有看门狗自动抢救，仍失败可停止后重新开始。
 - **提示「请先在全局设置 → 用户配置中填写」**：先补全雷霆账号与密码。
-- **界面修改没生效**：关闭已打开的窗口，重新运行 `run.bat`。
+- **界面修改没生效**：关闭已打开的窗口后重新启动（源码运行重跑 `run.bat`，发布版重新打开 `Aether.exe`）。
 
 ---
 
@@ -234,12 +247,13 @@ pip install PySide6 liquid-glass-pyqt6==0.7.0 numpy Pillow opencv-python rapidoc
 ```
 proto2.py            入口：Proto 核心（窗口、导航、主题切换、控件汇总）与 main()
 run.bat              Windows 启动脚本（可用记事本修改 pythonw.exe 路径）
+Aether.spec          PyInstaller 打包配置
 ui/                  共享层：字体/绘制辅助、布局、主题材质、GlassScene 补丁、窗口
 modules/welfare/     福利模块：今日福利 / 完成记录 / 密令中心 / 自动化
 modules/outer_road/  域外古路：托管逻辑、策略、识别模板素材
 modules/settings/    设置模块：用户配置 / 外观 / 模拟器识别
 modules/tour/        首次启动新手引导
-assets/              应用图标
+assets/              应用图标与 README 预览图
 ```
 
 ---
@@ -247,7 +261,8 @@ assets/              应用图标
 ## 打包与发布（维护者）
 
 - 源码发布：只需包含 `proto2.py`、`run.bat`、`ui/`、`modules/`、`assets/`、`README.md` 等；仓库 `.gitignore` 已排除本机配置与打包产物。
-- 打包成 exe：在 conda 环境（已装 PyInstaller）运行 `pyinstaller Aether.spec --noconfirm`，产物为 `dist/Aether/`（含 `Aether.exe` 与 `_internal/`，整个目录压缩分发即可）。`build/`、`dist/` 不提交仓库，打包产物走 GitHub Releases。
+- 打包成 exe：在 conda 环境（已装 PyInstaller）运行 `pyinstaller Aether.spec --noconfirm`，产物为 `dist/Aether/`（含 `Aether.exe` 与 `_internal/`，整个目录压缩为 `Aether.zip` 上传 GitHub Releases 即可）。`build/`、`dist/` 不提交仓库，打包产物走 GitHub Releases。
+- 打包前把 `dist/Aether/display_guard/` 与其中的 `README.md`（虚拟显示适配器按需启停脚本说明）一并放入产物目录再压缩分发（PyInstaller 重建时不会保留这些文件，需备份后放回）。
 - 打包不会包含本机 `config.json`、`debug/`、`screenshots/`、`_glass_shaders/`；冻结版运行时把 `config.json` 与 `_glass_shaders/` 生成在 exe 同级目录，首次运行按默认配置启动。
 - 运行时会在程序目录自动生成 `_glass_shaders/`（补丁着色器），无需纳入版本库。
 - `config.json` 存有使用者的雷霆账号密码与本机模拟器路径，**发布前务必确认没有把本机的 `config.json` 打进分发包**。
