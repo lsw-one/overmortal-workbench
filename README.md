@@ -40,7 +40,7 @@
 4. 运行环境：Windows 10 / 11（64 位）。
 
 - 配置、记录保存在 `Aether.exe` 同级的 `config.json`，`_glass_shaders/` 同样生成在 exe 同级目录；升级时保留 `config.json` 即可沿用账号与设置。
-- 压缩包内附带 `display_guard/`（按需启停 UU远程 / MuMu 虚拟显示适配器，避免与本工具持续抓屏冲突）及其中文说明 `README.md`，按需使用。
+- 压缩包内附带 `display_guard/`，用于按需启停 UU远程 / MuMu 的虚拟显示适配器与服务，避免常驻虚拟显示器导致 Aether 抓屏背景失效、自动化识别错位；如电脑装有 UU远程 或 MuMu，强烈建议按其中文说明 `README.md` 安装。
 - 关闭已打开的窗口后重新启动，新版程序才会生效。
 
 ### 从源码运行（开发）
