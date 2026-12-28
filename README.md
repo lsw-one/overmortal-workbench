@@ -8,7 +8,7 @@
 
 ![Aether 界面预览](assets/screenshot.png)
 
-当前版本：**v1.3**（一级菜单「Aether」旁显示）。
+当前版本：**v1.4**（一级菜单「Aether」旁显示）。
 
 ---
 

@@ -550,8 +550,9 @@ def _pids_running(pids: list[int]) -> bool:
 def _open_applet_via_search(main_hwnd: int, note, control: RunControl | None) -> int:
     """快捷方式/协议唤起失败时，在微信主窗口搜索小程序并点击搜一搜里的小程序结果。"""
     import pyautogui
-    suggestion = None
+    target_norm = _norm_text(PLATFORM_NAME)
     rect, items = (0, 0, 0, 0), []
+    searched = False
     for _ in range(2):
         _bring_to_front(main_hwnd)
         _sleep(control, 0.5)
@@ -561,19 +562,19 @@ def _open_applet_via_search(main_hwnd: int, note, control: RunControl | None) ->
         if not _set_clipboard(SEARCH_KEYWORD):
             raise StepError("写入剪贴板失败，无法在微信中搜索小程序")
         pyautogui.hotkey("ctrl", "v")
+        _sleep(control, 0.4)
+        # 粘贴关键词后还需回车才会真正发起搜索，仅输入只会停留在输入状态
+        pyautogui.press("enter")
         _sleep(control, 1.8)
         rect, items = _snap(main_hwnd)
         width = rect[2] - rect[0]
-        left_items = [(t, p) for t, p in items if p[0] < width * 0.55]
-        suggestion = _find(left_items, SEARCH_KEYWORD) or _find(left_items, PLATFORM_NAME)
-        if suggestion is not None:
+        right_items = [(t, p) for t, p in items if p[0] > width * 0.5]
+        if any(_norm_text(t) == target_norm for t, _p in right_items):
+            searched = True
             break
-    if suggestion is None:
-        raise StepError("未能在微信搜索框中输入小程序名称")
+    if not searched:
+        raise StepError("未能在微信搜索到小程序「一念逍遥手游福利站」")
     note("在微信中搜索「一念逍遥手游福利站」")
-    _click(rect, suggestion, control)
-    _sleep(control, 2.2)
-    target_norm = _norm_text(PLATFORM_NAME)
     for _ in range(3):
         rect, items = _snap(main_hwnd)
         width = rect[2] - rect[0]
