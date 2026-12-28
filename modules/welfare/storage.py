@@ -35,6 +35,22 @@ def period_key(cycle: str, today: date) -> str:
     return today.isoformat()
 
 
+def history_has_task(history: list, platform_name: str, title: str, cycle: str,
+                     now: datetime | None = None) -> bool:
+    """完成记录中当前周期是否已有该平台该任务的完成记录。"""
+    current = period_key(cycle, logical_today(now))
+    for item in history:
+        try:
+            source, task_title, when = item[3], item[1], item[4]
+        except (IndexError, TypeError):
+            continue
+        if source != platform_name or task_title != title or not isinstance(when, datetime):
+            continue
+        if period_key(cycle, logical_today(when)) == current:
+            return True
+    return False
+
+
 def load_welfare() -> dict:
     section = read_config().get("welfare")
     return section if isinstance(section, dict) else {}

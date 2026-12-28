@@ -894,10 +894,12 @@ def run(
     on_log: Callable[[str], None] | None = None,
     on_task: Callable[[str], None] | None = None,
     control: RunControl | None = None,
+    skip_tasks: set[str] | None = None,
 ) -> tuple[bool, list[str]]:
     """执行一遍一念逍遥手游福利站的小程序任务。返回 (是否成功, 日志行)。
 
     on_task(key) 在每日签到确认完成（含今天已签到）时回调，key 见 WELFARE_TASK_TITLES。
+    skip_tasks 中的任务 key 已在当前周期完成记录中，直接跳过不再打开微信。
     control 用于暂停 / 继续 / 停止；停止时抛出 AutomationStopped 并返回「已手动停止」。
     结束后关闭小程序窗口，并把微信还原为运行前的状态（关闭 / 任务栏最小化 / 托盘）。
     """
@@ -911,6 +913,11 @@ def run(
     def task_done(key: str) -> None:
         if on_task is not None:
             on_task(key)
+
+    skip = set(skip_tasks or ())
+    if all(key in skip for key in WELFARE_TASK_TITLES):
+        note("一念逍遥手游福利站：今日任务已有完成记录，跳过")
+        return True, lines
 
     exe = find_wechat_exe()
     if not exe:

@@ -53,10 +53,12 @@ def run(
     control: RunControl | None = None,
     account: str = "",
     password: str = "",
+    skip_tasks: set[str] | None = None,
 ) -> tuple[bool, list[str]]:
     """执行一遍雷霆游戏会员每日任务。返回 (是否全部成功, 日志行)。
 
     on_task(key) 在某个任务确认完成（含今天已签到/已领取）时回调，key 见 WELFARE_TASK_TITLES。
+    skip_tasks 中的任务 key 已在当前周期完成记录中，跳过不再执行。
     control 用于暂停 / 继续 / 停止；停止时抛出 AutomationStopped 并返回「已手动停止」。
     首页未登录时用 account/password 自动账密登录；已登录则不需要账号密码。
     结束后关闭 App；模拟器若是本次自动化启动的则一并关闭，还原初始状态。
@@ -72,6 +74,11 @@ def run(
         if on_task is not None:
             on_task(key)
 
+    skip = set(skip_tasks or ())
+    if all(key in skip for key in WELFARE_TASK_TITLES):
+        note("雷霆游戏会员：今日任务均已在完成记录中，跳过")
+        return True, lines
+
     ok = False
     started_simulator = False
     outcome = "执行失败"
@@ -86,9 +93,16 @@ def run(
             return False, lines
         _open_home(ui, note)
         _ensure_logged_in(ui, account, password, note)
-        _do_monthly_sign(ui, note, lambda: task_done("sign"))
+        if "sign" in skip:
+            note("每日签到：今日已有完成记录，跳过")
+        else:
+            _do_monthly_sign(ui, note, lambda: task_done("sign"))
         _open_welfare(ui, note)
         for title, key in ((TASK_LIKE, "like"), (TASK_BROWSE, "browse"), (TASK_SHARE, "share")):
+            if key in skip:
+                period = "本周" if key == "share" else "今日"
+                note(f"{title}：{period}已有完成记录，跳过")
+                continue
             _handle_task(ui, title, note, lambda k=key: task_done(k))
         _claim_all(ui, note)
         outcome = "雷霆游戏会员：每日任务已完成"

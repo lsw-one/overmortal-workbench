@@ -55,6 +55,7 @@ from .data import (
 )
 from .automation import RunControl, leiting_member, wechat_welfare, xian_codes
 from .storage import (
+    history_has_task,
     history_kept,
     load_automation_enabled,
     load_codes_state,
@@ -81,6 +82,33 @@ def _task_done(task: dict) -> bool:
     if task["kind"] == "binary":
         return bool(task["done"])
     return int(task["value"]) >= int(task["target"])
+
+
+def _automation_task_status(platform_key: str, history: list) -> tuple[str, list[str], set[str]]:
+    """结合完成记录返回 (平台名, 当前周期未完成任务标题, 已完成自动化任务 key)。"""
+    if platform_key == "wechat_mini":
+        platform_name = wechat_welfare.PLATFORM_NAME
+        task_titles = wechat_welfare.WELFARE_TASK_TITLES
+    elif platform_key == "leiting":
+        platform_name = leiting_member.PLATFORM_NAME
+        task_titles = leiting_member.WELFARE_TASK_TITLES
+    else:
+        return "", [], set()
+    platform = next((p for p in PLATFORMS if p["name"] == platform_name), None)
+    if platform is None:
+        return platform_name, ["*"], set()
+    now = datetime.now()
+    pending_titles: list[str] = []
+    cycles: dict[str, str] = {}
+    for task in platform["tasks"]:
+        cycles[task["title"]] = task["cycle"]
+        if not history_has_task(history, platform_name, task["title"], task["cycle"], now):
+            pending_titles.append(task["title"])
+    done_keys = {
+        key for key, title in task_titles.items()
+        if title in cycles and history_has_task(history, platform_name, title, cycles[title], now)
+    }
+    return platform_name, pending_titles, done_keys
 
 
 _WEEKDAYS = "一二三四五六日"
@@ -621,8 +649,11 @@ class WelfareMixin:
         control = RunControl()
         self._auto_control = control
         device = dict(self.simulator or {})
+        history_snapshot = list(HISTORY_ENTRIES)
         threading.Thread(
-            target=self._automation_worker, args=(list(platforms), device, control), daemon=True
+            target=self._automation_worker,
+            args=(list(platforms), device, control, history_snapshot),
+            daemon=True,
         ).start()
         self._auto_timer.start()
         self._rebuild()
@@ -655,7 +686,8 @@ class WelfareMixin:
         self._auto_status = "正在停止…"
         self._rebuild()
 
-    def _automation_worker(self, platforms: list[str], device: dict, control: RunControl) -> None:
+    def _automation_worker(self, platforms: list[str], device: dict, control: RunControl,
+                           history_snapshot: list) -> None:
         events = self._auto_events
         names = {module["key"]: module["name"] for module in PLANNED_MODULES}
 
@@ -674,8 +706,14 @@ class WelfareMixin:
             if total > 1:
                 emit("log", f"({index + 1}/{total}) 开始：{names.get(key, key)}")
             on_task = lambda task, k=key: emit("task", (k, task))
+            platform_name, pending_titles, done_keys = _automation_task_status(key, history_snapshot)
             try:
-                if key == "wechat_mini":
+                if not pending_titles:
+                    msg = f"{platform_name}：今日及本周任务均已有完成记录，跳过"
+                    emit("log", msg)
+                    ok, lines = True, [msg]
+                elif key == "wechat_mini":
+                    # 每周签到随每日签到流程同步；只要本周任务未齐就运行签到流程
                     ok, lines = wechat_welfare.run(
                         getattr(self, "wechat_shortcut", ""),
                         on_log=lambda msg: emit("log", msg),
@@ -691,6 +729,7 @@ class WelfareMixin:
                         control=control,
                         account=str(profile.get("account", "")),
                         password=str(profile.get("password", "")),
+                        skip_tasks=done_keys,
                     )
                 else:
                     ok, lines = False, [f"未接入的模块：{names.get(key, key)}"]
