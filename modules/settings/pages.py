@@ -321,4 +321,37 @@ class SettingsMixin:
         controls.append(reset_btn)
         controls.append(choose_btn)
 
+        shot_y = bg_y + bg_card_h + 12.0
+        shot_card_h = 108.0
+        allow_shot = bool(getattr(self, "capture_allowed", False))
+
+        def shot_content(p: QPainter, inner: QRectF) -> None:
+            P.text(p, "窗口截图", QRectF(inner.x(), inner.y() + 4, 160, 24), 17, col["text"],
+                   weight=QFont.Weight.DemiBold, align=LEFT_ALIGN)
+            if allow_shot:
+                line1 = "已允许窗口被截图/录屏：玻璃背景冻结为最后一帧干净桌面画面"
+                line2 = "桌面后方内容变化不会刷新，重新切换开关可重抓背景"
+            else:
+                line1 = "当前窗口对截屏隐身（玻璃实时折射桌面）；开启后截图/录屏"
+                line2 = "工具可正常捕获本窗口，但玻璃背景不再随桌面实时刷新"
+            P.text(p, line1, QRectF(inner.x() + 2, inner.y() + 32, max(120.0, inner.width() - 290), 16), 11.5,
+                   col["text"], weight=QFont.Weight.Medium, align=LEFT_ALIGN)
+            P.text(p, line2, QRectF(inner.x() + 2, inner.y() + 52, inner.width() - 4, 16), 11.5,
+                   col["text"], weight=QFont.Weight.Medium, align=LEFT_ALIGN)
+
+        controls.append(SoftCard(QRectF(cx, shot_y, cw, shot_card_h), radius=26, content=shot_content,
+                                 tint=tint, tint_amount=tint_amount))
+        for i, (flag, label) in enumerate(((False, "对截屏隐身"), (True, "允许被截图"))):
+            active = allow_shot == flag
+            btn = SoftButton(
+                QRectF(cx + cw - 22 - 256 + i * 132, shot_y + 20, 124, 40),
+                f"{label}  ✓" if active else label,
+                tint=deep if active else QColor("#ffffff"),
+                tint_amount=0.85 if active else 0.05,
+                text_color=QColor("#ffffff") if active else col["text"],
+                on_clicked=lambda a=flag: self.set_capture_allowed(a),
+                font_size=12.5,
+            )
+            controls.append(btn)
+
         return None

@@ -68,6 +68,20 @@ def save_material(material: str) -> None:
     write_config(data)
 
 
+def load_allow_capture() -> bool:
+    """是否允许窗口被截图/录屏（开启时玻璃背景冻结为最后一帧干净桌面画面）。"""
+    ui = read_config().get("ui")
+    return bool(ui.get("allow_capture")) if isinstance(ui, dict) else False
+
+
+def save_allow_capture(allow: bool) -> None:
+    data = read_config()
+    ui = data.get("ui") if isinstance(data.get("ui"), dict) else {}
+    ui["allow_capture"] = bool(allow)
+    data["ui"] = ui
+    write_config(data)
+
+
 GLASS_DEFAULT = 50.0
 GLASS_PARAM_KEYS = ("alpha", "rim", "frost", "shadow")
 

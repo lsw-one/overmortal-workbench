@@ -103,6 +103,7 @@ class DxgiCapture(QObject):
         self.draw_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._rect = (0, 0, 0, 0)
+        self._paused = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.device = 0
@@ -133,6 +134,11 @@ class DxgiCapture(QObject):
             if self.width < 2 or self.height < 2:
                 return (0, 0, 0, 0, self.mon, self.seq)
             return (self.device, self.texture, self.width, self.height, self.mon, self.seq)
+
+    def set_paused(self, paused: bool) -> None:
+        """暂停把新桌面帧拷入持久纹理（纹理保留最后一帧），仍持续取帧并释放。"""
+        with self._state_lock:
+            self._paused = bool(paused)
 
     def start(self) -> None:
         if self._thread is not None:
@@ -256,9 +262,11 @@ class DxgiCapture(QObject):
                     copied = False
                     if src:
                         with self.draw_lock:
-                            black = (time.monotonic() < self._verify_until
+                            with self._state_lock:
+                                paused = self._paused
+                            black = (not paused and time.monotonic() < self._verify_until
                                      and self._is_black_frame(src))
-                            if not black and self.texture:
+                            if not black and not paused and self.texture:
                                 _vt(self._ctx, 47, None, ctypes.c_void_p, ctypes.c_void_p)(
                                     self._ctx, self.texture, src)
                                 with self._state_lock:

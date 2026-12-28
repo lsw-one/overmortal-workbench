@@ -43,16 +43,25 @@ def clear_window_acrylic(hwnd: int) -> bool:
     return _set_accent(hwnd, 0, 0, 0)
 
 
-def exclude_from_capture(hwnd: int) -> bool:
-    """WDA_EXCLUDEFROMCAPTURE：窗口从截屏 API（BitBlt/PrintWindow 等）中隐身，
-    后台截取桌面做透镜折射素材时不会把本窗口自己截进去。"""
+def _set_display_affinity(hwnd: int, flag: int) -> bool:
     try:
         fn = ctypes.windll.user32.SetWindowDisplayAffinity
         fn.argtypes = [ctypes.c_void_p, ctypes.c_uint]
         fn.restype = ctypes.c_int
-        return bool(fn(ctypes.c_void_p(int(hwnd)), 0x11))
+        return bool(fn(ctypes.c_void_p(int(hwnd)), flag))
     except Exception:  # noqa: BLE001 - 非 Windows 或旧系统静默失败
         return False
+
+
+def exclude_from_capture(hwnd: int) -> bool:
+    """WDA_EXCLUDEFROMCAPTURE：窗口从截屏 API（BitBlt/PrintWindow 等）中隐身，
+    后台截取桌面做透镜折射素材时不会把本窗口自己截进去。"""
+    return _set_display_affinity(hwnd, 0x11)
+
+
+def allow_capture(hwnd: int) -> bool:
+    """WDA_NONE：取消隐身，窗口可被截图/录屏工具正常捕获。"""
+    return _set_display_affinity(hwnd, 0x0)
 
 
 class GlassWindow(LiquidFramelessWindow):

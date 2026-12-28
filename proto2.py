@@ -62,6 +62,7 @@ from ui.theme import (
 from ui.window import (
     GlassWindow,
     _HitTestFilter,
+    allow_capture,
     clear_window_acrylic,
     exclude_from_capture,
 )
@@ -69,6 +70,7 @@ from modules.config_store import (
     BACKDROP_IMAGE_REL,
     backdrop_abs_path,
     clear_custom_backdrop,
+    load_allow_capture,
     load_backdrop,
     load_backdrop_image,
     load_backdrop_restore,
@@ -77,6 +79,7 @@ from modules.config_store import (
     load_material,
     load_onboarding_done,
     load_theme,
+    save_allow_capture,
     save_backdrop,
     save_backdrop_veil,
     save_custom_backdrop,
@@ -99,7 +102,7 @@ from modules.welfare.storage import logical_today
 INITIAL_W, INITIAL_H = 1440, 720
 MIN_WINDOW_H = 200.0
 ICON_PATH = Path(__file__).resolve().parent / "assets" / "icon.ico"
-APP_VERSION = "1.2"
+APP_VERSION = "1.3"
 
 
 class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication):
@@ -124,6 +127,12 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
         self.backdrop_image: QImage | None = None
         self.backdrop_image_rel: str | None = None
         self._backdrop_restore = load_backdrop_restore()
+        # 允许窗口被截图/录屏：窗口取消截屏隐身，玻璃背景冻结为最后一帧干净桌面
+        self.capture_allowed = load_allow_capture()
+        self._desk_frozen = False
+        self._desk_seq = 0
+        self._freeze_seq0 = 0
+        self._freeze_deadline = 0.0
         rel = load_backdrop_image()
         if rel is not None:
             img = QImage(str(backdrop_abs_path(rel)))
@@ -183,6 +192,9 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
         self._desk_timer = QTimer(self)
         self._desk_timer.setInterval(80)
         self._desk_timer.timeout.connect(self._poll_desk)
+        self._capture_freeze_timer = QTimer(self)
+        self._capture_freeze_timer.setSingleShot(True)
+        self._capture_freeze_timer.timeout.connect(self._try_freeze_for_capture)
         self.aboutToQuit.connect(self._stop_desk)
 
         paint, controls = self._compose()
@@ -222,13 +234,62 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
         # 不再叠加系统亚克力模糊：窗口按逐像素 alpha 直接透出后方，透明=像玻璃窗一样清晰可见
         self._hwnd = int(self.window.winId())
         clear_window_acrylic(self._hwnd)
-        # 窗口对截屏 API 隐身（WDA_EXCLUDEFROMCAPTURE）：截取桌面做透镜折射素材时不会截到本窗口
+        if self.backdrop_image is not None:
+            # 自选背景图不抓桌面，窗口无需对截屏隐身：直接允许被截图
+            allow_capture(self._hwnd)
+            _glass.set_desk_enabled(False)
+            self._sync_desk_rect()
+            return
+        # 窗口对截屏 API 隐身（WDA_EXCLUDEFROMCAPTURE）：截取桌面做透镜折射素材时不会截到本窗口；
+        # 开启「允许被截图」时先隐身抓干净帧，再冻结为折射素材并放开隐身
         if exclude_from_capture(self._hwnd):
-            if self.backdrop_image is not None:
-                _glass.set_desk_enabled(False)
-                self._sync_desk_rect()
-            else:
-                self._start_desk_capture()
+            self._start_desk_capture()
+            if self.capture_allowed:
+                self._schedule_capture_freeze()
+
+    def _schedule_capture_freeze(self) -> None:
+        """隐身状态下先让桌面抓取刷新出干净帧，稍后再冻结快照并取消隐身。"""
+        self._freeze_seq0 = self._desk_seq
+        self._freeze_deadline = time.monotonic() + 2.0
+        self._capture_freeze_timer.start(500)
+
+    def _try_freeze_for_capture(self) -> None:
+        if self._hwnd == 0 or self.backdrop_image is not None or not self.capture_allowed:
+            return
+        if self._desk_seq <= self._freeze_seq0 and time.monotonic() < self._freeze_deadline:
+            self._capture_freeze_timer.start(150)
+            return
+        self._desk_frozen = True
+        self._dxgi.set_paused(True)
+        if self._dxgi_fallback:
+            self._desk.set_active(False)
+        allow_capture(self._hwnd)
+        if self.scene is not None:
+            self.scene.update()
+
+    def set_capture_allowed(self, allow: bool) -> None:
+        """外观页「允许被截图」开关：开启后窗口可被截图/录屏工具捕获，
+        玻璃背景冻结为最后一帧干净桌面；关闭恢复实时折射与截屏隐身。"""
+        allow = bool(allow)
+        if allow == self.capture_allowed:
+            return
+        self.capture_allowed = allow
+        save_allow_capture(allow)
+        self._rebuild()
+        if self._hwnd == 0 or self.backdrop_image is not None:
+            return
+        self._capture_freeze_timer.stop()
+        self._desk_frozen = False
+        # 先隐身再恢复/继续桌面抓取：保证接下来拷入的是不含本窗口的干净帧
+        exclude_from_capture(self._hwnd)
+        self._dxgi.set_paused(False)
+        if self._dxgi_fallback:
+            self._desk.set_active(True)
+        self._sync_desk_rect()
+        if allow:
+            self._schedule_capture_freeze()
+        elif self.scene is not None:
+            self.scene.update()
 
     def _start_desk_capture(self) -> None:
         if self._hwnd == 0 or self.backdrop_image is not None:
@@ -239,6 +300,7 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
         if self._dxgi_fallback:
             self._desk.start()
         else:
+            self._dxgi.set_paused(False)
             self._dxgi.start()
         if not self._desk_timer.isActive():
             self._desk_timer.start()
@@ -301,7 +363,7 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
         _glass.set_desk_occlusion(occl)
         if self._dxgi_fallback:
             self._desk.set_rect(x, y, w, h)
-            self._desk.set_active(True)
+            self._desk.set_active(not self._desk_frozen)
         # 本窗口对截屏隐身：拖动/缩放时桌面捕获画面不变，DXGI 不会出新帧；几何或遮挡变了
         # 必须主动重绘，否则窗口搬着旧画面走（玻璃停留在上一位置的图像）
         sig = (x, y, w, h, tuple(occl))
@@ -322,6 +384,7 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
         device, tex, w, h, mon, _seq = self._dxgi.snapshot()
         if not device or not tex or w < 2 or h < 2:
             return
+        self._desk_seq = _seq
         _glass.set_desk_d3d(device, tex, mon[0], mon[1], w, h, _seq)
         now = time.monotonic()
         if now - self._occl_time >= 0.08:
@@ -337,7 +400,15 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
         _glass.clear_desk_d3d()
         if self._hwnd:
             self._desk.start()
-            self._sync_desk_rect()
+            if self.capture_allowed and self._desk_frozen:
+                # 冻结快照期间 DXGI 失效：临时恢复隐身抓一帧干净桌面，再重新冻结
+                self._capture_freeze_timer.stop()
+                self._desk_frozen = False
+                exclude_from_capture(self._hwnd)
+                self._sync_desk_rect()
+                self._schedule_capture_freeze()
+            else:
+                self._sync_desk_rect()
             if self.scene is not None:
                 self.scene.wake()
 
@@ -353,6 +424,9 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
         if frame is None or self.scene is None:
             return
         data, w, h, _seq = frame
+        self._desk_seq = _seq
+        if self._desk_frozen:
+            return
         _glass.set_desk_frame(data, w, h)
         self.scene.wake()
 
@@ -600,7 +674,11 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
         self.glass_params["backdrop"] = 0.0
         T.set_glass_param("backdrop", 0.0)
         save_custom_backdrop(rel, self._backdrop_restore)
+        self._capture_freeze_timer.stop()
+        self._desk_frozen = False
         self._stop_desk_capture()
+        if self._hwnd:
+            allow_capture(self._hwnd)  # 自选背景图不抓桌面：窗口可被截图
         self._rebuild()
         self._invalidate_scene()
 
@@ -621,7 +699,11 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
                 pass
         _glass.set_desk_enabled(True)
         if self._hwnd:
+            self._desk_frozen = False
+            exclude_from_capture(self._hwnd)
             self._start_desk_capture()
+            if self.capture_allowed:
+                self._schedule_capture_freeze()
 
     def choose_backdrop_image(self) -> None:
         if self.window is None:
