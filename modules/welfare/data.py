@@ -47,17 +47,15 @@ HISTORY_ENTRIES: list = []
 HISTORY_FILTERS = ("全部", "今日", "本周")
 
 AUTOMATION_INTRO_H = 136.0
-AUTOMATION_CARD_H = 182.0
+AUTOMATION_CARD_H = 156.0
 AUTOMATION_CARD_GAP = 8.0
 # 顺序即自动执行顺序：雷霆游戏会员 → 一念逍遥手游福利站
 PLANNED_MODULES = (
-    {"key": "leiting", "glyph": "雷", "name": "雷霆游戏会员", "channel": "会员中心 / 网页",
+    {"key": "leiting", "glyph": "雷", "name": "雷霆游戏会员", "channel": "App",
      "connected": True,
-     "scope": ("每日签到", "点赞 1 篇帖子", "浏览 3 篇帖子", "每周分享 10 篇帖子"),
      "note": "通过全局设置中保存的模拟器设备自动执行，需先获取当前设备。"},
     {"key": "wechat_mini", "glyph": "逍", "name": "一念逍遥手游福利站", "channel": "微信小程序",
      "connected": True,
-     "scope": ("每日签到", "一键领取"),
      "note": "自动化需要电脑下载微信；快捷方式位置可手动选择。"},
 )
 

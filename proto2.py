@@ -102,7 +102,7 @@ from modules.welfare.storage import logical_today
 INITIAL_W, INITIAL_H = 1440, 720
 MIN_WINDOW_H = 200.0
 ICON_PATH = Path(__file__).resolve().parent / "assets" / "icon.ico"
-APP_VERSION = "1.4"
+APP_VERSION = "1.5"
 
 
 class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication):
@@ -160,6 +160,12 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
         self._load_welfare()
         self._load_outer_road()
         self.history_filter = "全部"
+        self._history_scroll = 0.0
+        self._history_scroll_max = 0.0
+        self._history_list_rect = None
+        self._history_bar_track = None
+        self._history_bar_thumb = None
+        self._history_bar_drag = None
         self._extras = None
         self._nav_dissolve: dict | None = None
         self._layout_size: tuple[float, float] = (float(INITIAL_W), float(INITIAL_H))
@@ -535,6 +541,10 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
     def show_page(self, page: str) -> None:
         if self.current_module == "welfare" and self.current_page == page:
             return
+        self._history_bar_drag = None
+        if self._history_anim_timer.isActive():
+            self._history_anim_timer.stop()
+            self._history_scroll_target = self._history_scroll
         self.current_module = "welfare"
         self.current_page = page
         self._start_nav_transition(self._rebuild)
@@ -570,6 +580,10 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
         if self.history_filter == value:
             return
         self.history_filter = value
+        self._history_scroll = 0.0
+        self._history_scroll_target = 0.0
+        self._history_anim_timer.stop()
+        self._history_bar_drag = None
         self._rebuild()
 
     def set_theme_mode(self, mode: str) -> None:
@@ -771,11 +785,18 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
                 self._layout_timer.start()
 
             QTimer.singleShot(0, scene_resized)
+        if watched is self.scene and etype == QEvent.Type.Wheel:
+            delta = event.angleDelta().y()
+            if delta and self._scene_wheel(event.position(), delta):
+                event.accept()
+                return True
         if watched is self.scene and etype in (
             QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.MouseButtonRelease,
         ):
             # 页面自绘的交互区域（如策略页板块拖动排序）优先于场景控件命中
             is_left = etype == QEvent.Type.MouseMove or event.button() == Qt.MouseButton.LeftButton
+            if is_left and self._scene_scrollbar_pointer(etype, event.position()):
+                return True
             handler = getattr(self, "_outer_scene_pointer", None)
             if is_left and handler is not None and handler(etype, event.position()):
                 return True
@@ -827,6 +848,22 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
                 if not window.frameGeometry().contains(QCursor.pos()):
                     _glass.clear_scene_pointer(self.scene)
         return super().eventFilter(watched, event)
+
+    def _scene_wheel(self, pos, delta: int) -> bool:
+        """场景滚轮分流：完成记录列表与域外古路操作日志支持上下滚动。"""
+        if self.current_module == "welfare" and self.current_page == "history":
+            return self._history_scroll_by(pos, delta)
+        if self.current_module == "outer_road" and self.outer_page == "run":
+            return self._outer_log_scroll_by(pos, delta)
+        return False
+
+    def _scene_scrollbar_pointer(self, etype, pos) -> bool:
+        """场景鼠标分流：完成记录与域外古路日志右侧滚动条的拖动/点击跳转。"""
+        if self.current_module == "welfare" and self.current_page == "history":
+            return self._history_scrollbar_pointer(etype, pos)
+        if self.current_module == "outer_road" and self.outer_page == "run":
+            return self._outer_log_scrollbar_pointer(etype, pos)
+        return False
 
     # ---------- 主题 ----------
     @property

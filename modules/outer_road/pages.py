@@ -59,6 +59,19 @@ class OuterRoadMixin:
         self._outer_failed = False
         self._outer_status = ""
         self._outer_logs: deque[tuple[datetime, str]] = deque(maxlen=_LOG_KEEP_MAX)
+        self._outer_log_scroll = 0.0
+        self._outer_log_scroll_max = 0.0
+        self._outer_log_follow = True
+        self._outer_log_card_rect = None
+        self._outer_log_bar_track = None
+        self._outer_log_bar_thumb = None
+        self._outer_log_bar_drag = None
+        self._outer_log_scroll_target = 0.0
+        self._outer_log_card = None
+        self._outer_log_hcache: dict = {}
+        self._outer_log_anim_timer = QTimer(self)
+        self._outer_log_anim_timer.setInterval(16)
+        self._outer_log_anim_timer.timeout.connect(self._outer_log_anim_tick)
         self._outer_control: RunControl | None = None
         self._outer_events: deque = deque()
         self._outer_timer = QTimer(self)
@@ -75,6 +88,10 @@ class OuterRoadMixin:
         if self.current_module == "outer_road" and self.outer_page == page:
             return
         self._end_outer_drag()
+        self._outer_log_bar_drag = None
+        if self._outer_log_anim_timer.isActive():
+            self._outer_log_anim_timer.stop()
+            self._outer_log_scroll_target = self._outer_log_scroll
         self.current_module = "outer_road"
         self.outer_page = page
         self._start_nav_transition(self._rebuild)
@@ -88,6 +105,13 @@ class OuterRoadMixin:
         self._outer_failed = False
         self._outer_status = "正在启动自动化…"
         self._outer_logs.clear()
+        self._outer_log_scroll = 0.0
+        self._outer_log_scroll_target = 0.0
+        self._outer_log_scroll_max = 0.0
+        self._outer_log_follow = True
+        self._outer_log_bar_drag = None
+        self._outer_log_anim_timer.stop()
+        self._outer_log_hcache.clear()
         self._outer_events.clear()
         control = RunControl()
         self._outer_control = control
@@ -188,6 +212,114 @@ class OuterRoadMixin:
         if len(kept) != len(self._outer_logs):
             self._outer_logs.clear()
             self._outer_logs.extend(kept)
+
+    def _outer_log_set_scroll(self, value: float, animate: bool) -> None:
+        """更新日志滚动偏移；animate=True 用缓动动画逼近，否则直接到位。"""
+        max_scroll = float(getattr(self, "_outer_log_scroll_max", 0.0))
+        if max_scroll <= 0.0:
+            return
+        target = max(0.0, min(max_scroll, float(value)))
+        self._outer_log_scroll_target = target
+        if animate and abs(target - self._outer_log_scroll) > 0.4:
+            if not self._outer_log_anim_timer.isActive():
+                self._outer_log_anim_timer.start()
+            return
+        self._outer_log_anim_timer.stop()
+        if abs(target - self._outer_log_scroll) > 0.001:
+            self._outer_log_scroll = target
+            self._apply_outer_log_scroll()
+
+    def _apply_outer_log_scroll(self) -> None:
+        """日志滚动偏移变化后的局部刷新：同步滑块位置并重绘日志卡片前层，不重建整页。"""
+        max_scroll = float(getattr(self, "_outer_log_scroll_max", 0.0))
+        scroll = float(getattr(self, "_outer_log_scroll", 0.0))
+        track = getattr(self, "_outer_log_bar_track", None)
+        thumb = getattr(self, "_outer_log_bar_thumb", None)
+        if track is not None and thumb is not None and max_scroll > 0.0:
+            th = thumb.height()
+            y = track.y() + (track.height() - th) * (scroll / max_scroll)
+            self._outer_log_bar_thumb = QRectF(track.x(), y, track.width(), th)
+        card = getattr(self, "_outer_log_card", None)
+        if card is not None:
+            card.front_version += 1
+            card.wake()
+
+    def _outer_log_anim_tick(self) -> None:
+        if self.current_module != "outer_road" or self.outer_page != "run":
+            self._outer_log_anim_timer.stop()
+            return
+        diff = self._outer_log_scroll_target - self._outer_log_scroll
+        if abs(diff) <= 0.4:
+            self._outer_log_scroll = self._outer_log_scroll_target
+            self._apply_outer_log_scroll()
+            self._outer_log_anim_timer.stop()
+            return
+        self._outer_log_scroll += diff * 0.3
+        self._apply_outer_log_scroll()
+
+    def _outer_log_scroll_by(self, pos, delta: int) -> bool:
+        """操作日志滚轮滚动：默认跟随最新（最下方），向上滚查看更早日志。"""
+        rect = getattr(self, "_outer_log_card_rect", None)
+        if rect is None or not rect.contains(pos):
+            return False
+        max_scroll = float(getattr(self, "_outer_log_scroll_max", 0.0))
+        if max_scroll <= 0.0:
+            return False
+        cur = max_scroll if self._outer_log_follow else max(0.0, min(self._outer_log_scroll_target, max_scroll))
+        step = delta / 120.0 * (_LOG_LINE_H * 2.0)  # 一格滚轮约两行
+        new = max(0.0, min(max_scroll, cur - step))
+        follow = new >= max_scroll - 0.5
+        if follow:
+            new = max_scroll
+        self._outer_log_follow = follow
+        self._outer_log_set_scroll(new, animate=True)
+        return True
+
+    def _outer_log_scrollbar_pointer(self, etype, pos) -> bool:
+        """操作日志右侧滚动条：按住拖动或点击轨道跳转，与滚轮共用滚动状态。"""
+        if etype == QEvent.Type.MouseButtonPress:
+            track = getattr(self, "_outer_log_bar_track", None)
+            thumb = getattr(self, "_outer_log_bar_thumb", None)
+            max_scroll = float(getattr(self, "_outer_log_scroll_max", 0.0))
+            if track is None or thumb is None or max_scroll <= 0.0 or not track.contains(pos):
+                return False
+            thumb_h = thumb.height()
+            span = max(1.0, track.height() - thumb_h)
+            if thumb.contains(pos):
+                grab = pos.y() - thumb.y()
+                self._outer_log_anim_timer.stop()
+                self._outer_log_scroll_target = self._outer_log_scroll
+            else:
+                grab = thumb_h / 2.0
+                scroll = max(0.0, min(max_scroll, (pos.y() - grab - track.y()) / span * max_scroll))
+                follow = scroll >= max_scroll - 0.5
+                if follow:
+                    scroll = max_scroll
+                self._outer_log_follow = follow
+                self._outer_log_set_scroll(scroll, animate=True)
+            self._outer_log_bar_drag = float(grab)
+            return True
+        grab = getattr(self, "_outer_log_bar_drag", None)
+        if grab is None:
+            return False
+        if etype == QEvent.Type.MouseMove:
+            track = getattr(self, "_outer_log_bar_track", None)
+            thumb = getattr(self, "_outer_log_bar_thumb", None)
+            max_scroll = float(getattr(self, "_outer_log_scroll_max", 0.0))
+            if track is None or thumb is None or max_scroll <= 0.0:
+                return True
+            span = max(1.0, track.height() - thumb.height())
+            scroll = max(0.0, min(max_scroll, (pos.y() - grab - track.y()) / span * max_scroll))
+            follow = scroll >= max_scroll - 0.5
+            if follow:
+                scroll = max_scroll
+            self._outer_log_follow = follow
+            self._outer_log_set_scroll(scroll, animate=False)
+            return True
+        if etype == QEvent.Type.MouseButtonRelease:
+            self._outer_log_bar_drag = None
+            return True
+        return False
 
     # ---------- 策略设置：保存在本机 config.json ----------
     def reset_outer_priority(self) -> None:
@@ -581,35 +713,74 @@ class OuterRoadMixin:
                           | int(Qt.AlignmentFlag.AlignTop.value)
                           | int(Qt.TextFlag.TextWordWrap.value))
 
-        def msg_metrics(msg: str) -> tuple[float, float]:
-            bh = float(log_fm.boundingRect(QRectF(0.0, 0.0, msg_w, 4000.0), log_wrap_flags, msg).height()) + 1.0
-            return max(_LOG_LINE_H, bh + 3.0), bh
+        hcache = self._outer_log_hcache
+        if len(hcache) > 4000:
+            hcache.clear()
 
-        log_avail_h = max(_LOG_LINE_H, (log_h - 40.0) - 34.0)
-        shown: list = []
-        used = 0.0
-        for entry in reversed(logs):
-            entry_h, _entry_bh = msg_metrics(entry[1])
-            if shown and used + entry_h > log_avail_h:
-                break
-            shown.append(entry)
-            used += entry_h
-        shown.reverse()
+        def msg_metrics(msg: str) -> tuple[float, float]:
+            key = (round(msg_w, 1), msg)
+            cached = hcache.get(key)
+            if cached is not None:
+                return cached
+            bh = float(log_fm.boundingRect(QRectF(0.0, 0.0, msg_w, 4000.0), log_wrap_flags, msg).height()) + 1.0
+            result = (max(_LOG_LINE_H, bh + 3.0), bh)
+            hcache[key] = result
+            return result
+
+        view_top_pad = 34.0
+        view_h = max(_LOG_LINE_H, (log_h - 40.0) - view_top_pad)
+        heights = [msg_metrics(msg)[0] for _dt, msg in logs]
+        total_h = sum(heights)
+        max_scroll = max(0.0, total_h - view_h)
+        if self._outer_log_follow or self._outer_log_scroll >= max_scroll - 0.5:
+            self._outer_log_follow = True
+            scroll = max_scroll
+        else:
+            scroll = max(0.0, min(self._outer_log_scroll, max_scroll))
+        self._outer_log_scroll = scroll
+        self._outer_log_scroll_target = (
+            max_scroll if self._outer_log_follow
+            else max(0.0, min(float(getattr(self, "_outer_log_scroll_target", scroll)), max_scroll))
+        )
+        self._outer_log_scroll_max = max_scroll
+        self._outer_log_card_rect = QRectF(cx, log_y, cw, log_h)
+        bar_x = cx + cw - 10.0
+        bar_top = log_y + 20.0 + view_top_pad
+        if max_scroll > 0.0 and total_h > 0.0:
+            bar_thumb_h = max(28.0, view_h * view_h / total_h)
+            bar_thumb_y = bar_top + (view_h - bar_thumb_h) * (scroll / max_scroll)
+            self._outer_log_bar_track = QRectF(bar_x - 4.0, bar_top, 12.0, view_h)
+            self._outer_log_bar_thumb = QRectF(bar_x - 4.0, bar_thumb_y, 12.0, bar_thumb_h)
+        else:
+            bar_thumb_h, bar_thumb_y = 0.0, 0.0
+            self._outer_log_bar_track = None
+            self._outer_log_bar_thumb = None
 
         def log_content(p: QPainter, inner: QRectF) -> None:
             P.text(p, "操作日志", QRectF(inner.x(), inner.y() + 4, 120, 22), 16, col["text"],
                    weight=QFont.Weight.DemiBold, align=LEFT_ALIGN)
-            P.text(p, f"近 2 小时 {len(logs)} 条 · 最新在最下方",
+            hint = "滚轮可上下查看" if max_scroll > 0.0 else "最新在最下方"
+            P.text(p, f"近 2 小时 {len(logs)} 条 · {hint}",
                    QRectF(inner.x() + inner.width() - 250, inner.y() + 8, 250, 16),
                    11, col["muted"], align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             if not logs:
                 _wrap(p, "暂无日志：点击「开始托管」后，会自动启动模拟器、进入域外古路并开始挂机。",
                       QRectF(inner.x(), inner.y() + 38, inner.width() - 4, 56), 11.5, col["muted"])
                 return
+            view_top = inner.y() + view_top_pad
+            view_bottom = view_top + view_h
+            sc = max(0.0, min(float(getattr(self, "_outer_log_scroll", 0.0)), max_scroll))
             msg_x = inner.x() + time_w
-            y = inner.y() + 34.0
-            for dt, msg in shown:
-                entry_h, bh = msg_metrics(msg)
+            p.save()
+            p.setClipRect(QRectF(inner.x(), view_top, inner.width(), view_h))
+            y = view_top - sc
+            for (dt, msg), entry_h in zip(logs, heights):
+                if y + entry_h < view_top:
+                    y += entry_h
+                    continue
+                if y > view_bottom:
+                    break
+                _entry_h, bh = msg_metrics(msg)
                 P.text(p, dt.strftime("%H:%M:%S"), QRectF(inner.x(), y, time_w - 6.0, _LOG_LINE_H), 11.5,
                        col["muted"], align=LEFT_ALIGN)
                 p.setFont(log_font)
@@ -618,9 +789,22 @@ class OuterRoadMixin:
                 p.drawText(QRectF(msg_x, y + max(0.0, (entry_h - bh) / 2.0), msg_w, bh),
                            log_wrap_flags, msg)
                 y += entry_h
+            p.restore()
+            if max_scroll > 0.0:
+                muted = col["muted"]
+                # 内容回调使用卡片画布坐标：滚动条画在日志内容右缘（inner 右侧 12px）
+                bx = inner.x() + inner.width() + 12.0
+                P.fill_round(p, QRectF(bx, view_top, 4.0, view_h), 2.0,
+                             QColor(muted.red(), muted.green(), muted.blue(), 40))
+                thumb_h = max(28.0, view_h * view_h / total_h)
+                thumb_y = view_top + (view_h - thumb_h) * (sc / max_scroll)
+                P.fill_round(p, QRectF(bx, thumb_y, 4.0, thumb_h), 2.0,
+                             QColor(muted.red(), muted.green(), muted.blue(), 165))
 
-        controls.append(SoftCard(QRectF(cx, log_y, cw, log_h), radius=26, content=log_content,
-                                 tint=tint, tint_amount=tint_amount))
+        log_card = SoftCard(QRectF(cx, log_y, cw, log_h), radius=26, content=log_content,
+                            tint=tint, tint_amount=tint_amount)
+        controls.append(log_card)
+        self._outer_log_card = log_card
         return None
 
     # ---------- 策略页 ----------

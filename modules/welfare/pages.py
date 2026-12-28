@@ -6,7 +6,7 @@ from collections import deque
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -137,7 +137,7 @@ def _platform_icon(p: QPainter, rect: QRectF, glyph: str, bg: QColor, fg: QColor
             p.save()
             clip = QPainterPath()
             clip.addRoundedRect(rect, radius, radius)
-            p.setClipPath(clip)
+            p.setClipPath(clip, Qt.ClipOperation.IntersectClip)
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
             p.drawPixmap(rect, pix, QRectF(pix.rect()))
             p.restore()
@@ -160,9 +160,9 @@ def _history_groups(active_filter: str):
     groups = []
     for d in sorted(buckets, reverse=True):
         if d == today:
-            tag, heading = "今天", "今天完成的任务"
+            tag, heading = "今天", ""
         elif d == today - timedelta(days=1):
-            tag, heading = "昨天", "昨天完成的任务"
+            tag, heading = "昨天", ""
         else:
             tag, heading = "", f"{d.month}月{d.day}日 · 周{_WEEKDAYS[d.weekday()]}"
         groups.append((tag, heading, buckets[d]))
@@ -227,6 +227,17 @@ class WelfareMixin:
         self._auto_timer = QTimer(self)
         self._auto_timer.setInterval(150)
         self._auto_timer.timeout.connect(self._poll_automation)
+        self._history_scroll_target = 0.0
+        self._history_list_card = None
+        self._history_del_buttons: list = []
+        self._history_del_x = 0.0
+        self._history_del_w = 0.0
+        self._history_del_h = 0.0
+        self._history_del_top = 0.0
+        self._history_del_bottom = 0.0
+        self._history_anim_timer = QTimer(self)
+        self._history_anim_timer.setInterval(16)
+        self._history_anim_timer.timeout.connect(self._history_anim_tick)
         codes_state = load_codes_state()
         self._codes_entries: list[dict] = codes_state["entries"]
         self._codes_latest_msgid: str = codes_state["latest_msgid"]
@@ -234,6 +245,16 @@ class WelfareMixin:
         self._codes_selected: set[str] = set()
         self._codes_page = 0
         self._codes_filter = CODE_FILTERS[0]
+        self._codes_list_card = None
+        self._codes_row_checkboxes: list = []
+        self._codes_anim_playing = False
+        self._codes_anim_page = -1
+        self._codes_anim_dir = 1
+        self._codes_anim_progress = 1.0
+        self._codes_anim_clock = QElapsedTimer()
+        self._codes_anim_timer = QTimer(self)
+        self._codes_anim_timer.setInterval(16)
+        self._codes_anim_timer.timeout.connect(self._codes_anim_tick)
         self._codes_running = False
         self._codes_failed = False
         self._codes_status = ""
@@ -398,6 +419,7 @@ class WelfareMixin:
             if auto_blocked:
                 msg += f"；{auto_blocked} 条已过期，已自动标记"
             self._codes_status = msg
+            self._codes_stop_anim()
             self._codes_page = 0
             self._save_codes()
             self._rebuild()
@@ -432,6 +454,7 @@ class WelfareMixin:
     def set_codes_filter(self, value: str) -> None:
         if value not in CODE_FILTERS or value == self._codes_filter:
             return
+        self._codes_stop_anim()
         self._codes_filter = value
         self._codes_page = 0
         self._codes_selected.clear()
@@ -442,13 +465,21 @@ class WelfareMixin:
         page = min(max(0, self._codes_page + delta), total_pages - 1)
         if page != self._codes_page:
             self._codes_page = page
+            self._codes_anim_page = page
+            self._codes_anim_dir = 1 if delta > 0 else -1
+            self._codes_anim_playing = True
+            self._codes_anim_progress = 0.0
             self._rebuild()
+            self._codes_anim_clock.restart()
+            if not self._codes_anim_timer.isActive():
+                self._codes_anim_timer.start()
 
     def set_code_selected(self, code: str, selected: bool) -> None:
         if selected:
             self._codes_selected.add(code)
         else:
             self._codes_selected.discard(code)
+        self._codes_stop_anim()
         self._rebuild()
 
     def select_all_codes(self, selected: bool) -> None:
@@ -457,7 +488,37 @@ class WelfareMixin:
             self._codes_selected.update(visible)
         else:
             self._codes_selected.difference_update(visible)
+        self._codes_stop_anim()
         self._rebuild()
+
+    def _codes_stop_anim(self) -> None:
+        timer = getattr(self, "_codes_anim_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._codes_anim_playing = False
+        self._codes_anim_progress = 1.0
+
+    def _codes_anim_tick(self) -> None:
+        if not self._codes_anim_playing:
+            self._codes_anim_timer.stop()
+            return
+        if (self.current_module != "welfare" or self.current_page != "codes"
+                or self._codes_page != self._codes_anim_page):
+            self._codes_stop_anim()
+            return
+        t = min(1.0, self._codes_anim_clock.elapsed() / 200.0)
+        self._codes_anim_progress = 1.0 - (1.0 - t) * (1.0 - t)
+        card = getattr(self, "_codes_list_card", None)
+        if t >= 1.0:
+            self._codes_anim_timer.stop()
+            self._codes_anim_playing = False
+            self._codes_anim_progress = 1.0
+            for cb in getattr(self, "_codes_row_checkboxes", []):
+                cb.visible = True
+                cb.enabled = True
+        if card is not None:
+            card.front_version += 1
+            card.wake()
 
     def batch_set_code_status(self, status: str) -> None:
         """把选中的密令批量设为 待兑换 / 已使用 / 已拉黑。"""
@@ -469,6 +530,7 @@ class WelfareMixin:
                 entry["status"] = status
                 changed = True
         if changed:
+            self._codes_stop_anim()
             self._save_codes()
             self._rebuild()
 
@@ -481,6 +543,7 @@ class WelfareMixin:
                 entry["status"] = "blocked"
                 changed = True
         if changed:
+            self._codes_stop_anim()
             self._codes_selected.clear()
             self._save_codes()
             self._rebuild()
@@ -1265,6 +1328,7 @@ class WelfareMixin:
         shown = sum(len(items) for _, _, items in groups)
         list_y = CONTENT_TOP + 38.0 + 12.0
         list_h = max(H - LAYOUT_MARGIN - list_y, 240.0)
+        inner_h = list_h - 40.0
         del_w, del_h, del_gap = 54.0, 28.0, 10.0
         del_reserve = del_w + del_gap
 
@@ -1281,6 +1345,33 @@ class WelfareMixin:
                     y += 60.0
             return rows
 
+        rows = row_positions()
+        content_h = (rows[-1][0] + 60.0 + 6.0 + 16.0 + 4.0) if rows else 0.0
+        max_scroll = max(0.0, content_h - inner_h)
+        scroll = max(0.0, min(float(getattr(self, "_history_scroll", 0.0)), max_scroll))
+        self._history_scroll = scroll
+        self._history_scroll_max = max_scroll
+        self._history_scroll_target = max(0.0, min(float(getattr(self, "_history_scroll_target", scroll)), max_scroll))
+        self._history_list_rect = QRectF(cx, list_y, cw, list_h)
+        bar_x = cx + cw - 10.0
+        if max_scroll > 0.0 and content_h > 0.0:
+            bar_thumb_h = max(30.0, inner_h * inner_h / content_h)
+            bar_thumb_y = list_y + 20.0 + (inner_h - bar_thumb_h) * (scroll / max_scroll)
+            self._history_bar_track = QRectF(bar_x - 4.0, list_y + 20.0, 12.0, inner_h)
+            self._history_bar_thumb = QRectF(bar_x - 4.0, bar_thumb_y, 12.0, bar_thumb_h)
+        else:
+            bar_thumb_h, bar_thumb_y = 0.0, 0.0
+            self._history_bar_track = None
+            self._history_bar_thumb = None
+        # 标签按固定列宽右对齐：来源列与模式列在所有记录条上位置一致
+        source_slot = max(
+            [_pill_w(platform["name"], 11, 10.0, QFont.Weight.DemiBold) for platform in PLATFORMS]
+            + [_pill_w(source, 11, 10.0, QFont.Weight.DemiBold)
+               for _tag, _heading, items in groups for _g, _t, _s, source, _dt, _m in items]
+        )
+        mode_slot = max(_pill_w("自动", 11, 8.0, QFont.Weight.DemiBold),
+                        _pill_w("手动", 11, 8.0, QFont.Weight.DemiBold))
+
         def list_content(p: QPainter, inner: QRectF) -> None:
             w = inner.width()
             if not groups:
@@ -1292,49 +1383,69 @@ class WelfareMixin:
                 sub = "试试切换到其他时间范围。" if total else "在今日福利中标记任意一项完成，这里就会留下第一条记录。"
                 P.text(p, sub, QRectF(inner.x(), cy + 98, w, 18), 11.5, col["muted"], align=CENTER_ALIGN)
                 return
-            y = inner.y()
+            sc = max(0.0, min(float(getattr(self, "_history_scroll", 0.0)), max_scroll))
+            p.save()
+            p.setClipRect(inner)
+            y = inner.y() - sc
             for gi, (tag, heading, items) in enumerate(groups):
                 if gi:
                     y += 8.0
                 if tag:
                     P.text(p, tag, QRectF(inner.x(), y, 44, 22), 14, col["accent"],
                            weight=QFont.Weight.DemiBold, align=LEFT_ALIGN)
-                    P.text(p, heading, QRectF(inner.x() + 46, y, 260, 22), 11, col["muted"], align=LEFT_ALIGN)
+                    if heading:
+                        P.text(p, heading, QRectF(inner.x() + 46, y, 260, 22), 11, col["muted"], align=LEFT_ALIGN)
                 else:
                     P.text(p, heading, QRectF(inner.x(), y, 260, 22), 11.5, col["muted"], align=LEFT_ALIGN)
                 P.text(p, f"{len(items)} 条", QRectF(inner.x() + w - 80, y, 80, 22), 11, col["muted"],
                        align=RIGHT_ALIGN)
                 y += 26.0
                 for glyph, task_title, task_sub, source, dt, mode in items:
-                    P.fill_round(p, QRectF(inner.x(), y, w, 52), 12, col["alt"])
-                    _platform_icon(p, QRectF(inner.x() + 12, y + 10, 32, 32), glyph,
-                                   col["soft"], col["accent"], 14, radius=10)
-                    text_w = max(120.0, w - 54.0 - 240.0 - del_reserve)
-                    P.text(p, task_title, QRectF(inner.x() + 54, y + 5, text_w, 20), 13.5, col["text"],
-                           weight=QFont.Weight.DemiBold, align=LEFT_ALIGN)
-                    P.text(p, task_sub, QRectF(inner.x() + 54, y + 25, text_w, 16), 11, col["muted"],
-                           align=LEFT_ALIGN)
-                    rx = inner.x() + w - 12.0 - del_reserve  # 删除按钮左侧留位
-                    pw = _pill_w(source, 11, 10.0, QFont.Weight.DemiBold)
-                    _pill(p, rx - pw, y + 6, 22, source, col["gold_soft"], col["gold"],
-                          size=11, pad=10.0, weight=QFont.Weight.DemiBold)
-                    if mode == "自动":
-                        m_bg, m_fg = col["soft"], col["accent"]
-                        m_border = QColor(accent.red(), accent.green(), accent.blue(), 90)
-                    else:
-                        m_bg, m_fg = col["alt"], col["muted"]
-                        m_border = None
-                    mw = _pill_w(mode, 11, 8.0, QFont.Weight.DemiBold)
-                    _pill(p, rx - pw - 6.0 - mw, y + 6, 22, mode, m_bg, m_fg,
-                          size=11, pad=8.0, weight=QFont.Weight.DemiBold, border=m_border)
-                    _text_at(p, dt.strftime("%H:%M"), rx, y + 41.0, _num_font(11, QFont.Weight.Medium),
-                             col["muted"], align_right=True)
+                    if y + 52.0 >= inner.y() and y <= inner.y() + inner.height():
+                        P.fill_round(p, QRectF(inner.x(), y, w, 52), 12, col["alt"])
+                        _platform_icon(p, QRectF(inner.x() + 12, y + 10, 32, 32), glyph,
+                                       col["soft"], col["accent"], 14, radius=10)
+                        text_w = max(120.0, w - 54.0 - 240.0 - del_reserve)
+                        P.text(p, task_title, QRectF(inner.x() + 54, y + 5, text_w, 20), 13.5, col["text"],
+                               weight=QFont.Weight.DemiBold, align=LEFT_ALIGN)
+                        P.text(p, task_sub, QRectF(inner.x() + 54, y + 25, text_w, 16), 11, col["muted"],
+                               align=LEFT_ALIGN)
+                        rx = inner.x() + w - 12.0 - del_reserve  # 删除按钮左侧留位
+                        pw = _pill_w(source, 11, 10.0, QFont.Weight.DemiBold)
+                        source_x = rx - source_slot + (source_slot - pw) / 2.0
+                        _pill(p, source_x, y + 6, 22, source, col["gold_soft"], col["gold"],
+                              size=11, pad=10.0, weight=QFont.Weight.DemiBold)
+                        if mode == "自动":
+                            m_bg, m_fg = col["soft"], col["accent"]
+                            m_border = QColor(accent.red(), accent.green(), accent.blue(), 90)
+                        else:
+                            m_bg, m_fg = col["alt"], col["muted"]
+                            m_border = None
+                        mw = _pill_w(mode, 11, 8.0, QFont.Weight.DemiBold)
+                        mode_x = rx - source_slot - 6.0 - mode_slot + (mode_slot - mw)
+                        _pill(p, mode_x, y + 6, 22, mode, m_bg, m_fg,
+                              size=11, pad=8.0, weight=QFont.Weight.DemiBold, border=m_border)
+                        _text_at(p, dt.strftime("%H:%M"), rx, y + 41.0, _num_font(11, QFont.Weight.Medium),
+                                 col["muted"], align_right=True)
                     y += 60.0
             P.text(p, "仅展示当前仍有效的完成记录 · 撤销完成会移除对应的本次记录",
                    QRectF(inner.x(), y + 6, w, 16), 11, col["muted"], align=CENTER_ALIGN)
+            p.restore()
+            if max_scroll > 0.0:
+                muted = col["muted"]
+                # 内容回调使用卡片画布坐标：滚动条画在列表内容右缘（inner 右侧 12px）
+                bx = inner.x() + w + 12.0
+                P.fill_round(p, QRectF(bx, inner.y(), 4.0, inner.height()), 2.0,
+                             QColor(muted.red(), muted.green(), muted.blue(), 40))
+                thumb_h = max(30.0, inner.height() * inner.height() / content_h)
+                thumb_y = inner.y() + (inner.height() - thumb_h) * (sc / max_scroll)
+                P.fill_round(p, QRectF(bx, thumb_y, 4.0, thumb_h), 2.0,
+                             QColor(muted.red(), muted.green(), muted.blue(), 165))
 
-        controls.append(SoftCard(QRectF(cx, list_y, cw, list_h), radius=26, content=list_content,
-                                 tint=tint, tint_amount=tint_amount))
+        card = SoftCard(QRectF(cx, list_y, cw, list_h), radius=26, content=list_content,
+                        tint=tint, tint_amount=tint_amount)
+        controls.append(card)
+        self._history_list_card = card
 
         inner_x, inner_w = cx + 22.0, cw - 44.0
         if not groups:
@@ -1351,9 +1462,18 @@ class WelfareMixin:
             )
             controls.append(jump_btn)
 
-        for ry, item in row_positions():
+        inner_top = list_y + 20.0
+        inner_bottom = list_y + list_h - 20.0
+        self._history_del_x = inner_x + inner_w - 12.0 - del_w
+        self._history_del_w = del_w
+        self._history_del_h = del_h
+        self._history_del_top = inner_top
+        self._history_del_bottom = inner_bottom
+        self._history_del_buttons = []
+        for ry, item in rows:
+            btn_y = inner_top + ry - scroll + (52.0 - del_h) / 2.0
             del_btn = SoftButton(
-                QRectF(inner_x + inner_w - 12.0 - del_w, list_y + 20.0 + ry + (52.0 - del_h) / 2.0, del_w, del_h),
+                QRectF(self._history_del_x, btn_y, del_w, del_h),
                 "删除",
                 tint=QColor("#ffffff"),
                 tint_amount=0.05,
@@ -1361,13 +1481,124 @@ class WelfareMixin:
                 on_clicked=lambda it=item: self.delete_history_item(it),
                 font_size=11.5,
             )
+            visible = inner_top <= btn_y and btn_y + del_h <= inner_bottom
+            del_btn.visible = visible
+            del_btn.enabled = visible
             controls.append(del_btn)
+            self._history_del_buttons.append((del_btn, ry))
 
         def extras(p: QPainter) -> None:
             P.text(p, f"显示 {shown} 条", QRectF(cx + cw - clear_w - 10 - 120, CONTENT_TOP, 120, 38), 11.5,
                    col["muted"], align=RIGHT_ALIGN)
 
         return extras
+
+    def _history_set_scroll(self, value: float, animate: bool) -> None:
+        """更新完成记录滚动偏移；animate=True 用缓动动画逼近，否则直接到位。"""
+        max_scroll = float(getattr(self, "_history_scroll_max", 0.0))
+        if max_scroll <= 0.0:
+            return
+        target = max(0.0, min(max_scroll, float(value)))
+        self._history_scroll_target = target
+        if animate and abs(target - self._history_scroll) > 0.4:
+            if not self._history_anim_timer.isActive():
+                self._history_anim_timer.start()
+            return
+        self._history_anim_timer.stop()
+        if abs(target - self._history_scroll) > 0.001:
+            self._history_scroll = target
+            self._apply_history_scroll()
+
+    def _apply_history_scroll(self) -> None:
+        """滚动偏移变化后的局部刷新：重绘列表卡片前层并同步删除按钮，不重建整页。"""
+        max_scroll = float(getattr(self, "_history_scroll_max", 0.0))
+        scroll = float(getattr(self, "_history_scroll", 0.0))
+        track = getattr(self, "_history_bar_track", None)
+        thumb = getattr(self, "_history_bar_thumb", None)
+        if track is not None and thumb is not None and max_scroll > 0.0:
+            th = thumb.height()
+            y = track.y() + (track.height() - th) * (scroll / max_scroll)
+            self._history_bar_thumb = QRectF(track.x(), y, track.width(), th)
+        top = self._history_del_top
+        bottom = self._history_del_bottom
+        dh = self._history_del_h
+        dx = self._history_del_x
+        dw = self._history_del_w
+        for btn, ry in self._history_del_buttons:
+            btn_y = top + ry - scroll + (52.0 - dh) / 2.0
+            visible = top <= btn_y and btn_y + dh <= bottom
+            if visible != btn.visible:
+                btn.visible = visible
+                btn.enabled = visible
+            if visible:
+                btn.rect = QRectF(dx, btn_y, dw, dh)
+        card = getattr(self, "_history_list_card", None)
+        if card is not None:
+            card.front_version += 1
+            card.wake()
+
+    def _history_anim_tick(self) -> None:
+        if self.current_module != "welfare" or self.current_page != "history":
+            self._history_anim_timer.stop()
+            return
+        diff = self._history_scroll_target - self._history_scroll
+        if abs(diff) <= 0.4:
+            self._history_scroll = self._history_scroll_target
+            self._apply_history_scroll()
+            self._history_anim_timer.stop()
+            return
+        self._history_scroll += diff * 0.3
+        self._apply_history_scroll()
+
+    def _history_scroll_by(self, pos, delta: int) -> bool:
+        """完成记录列表滚轮滚动：向下滚查看更早记录，偏移夹在 [0, 最大偏移]。"""
+        rect = getattr(self, "_history_list_rect", None)
+        if rect is None or not rect.contains(pos):
+            return False
+        max_scroll = float(getattr(self, "_history_scroll_max", 0.0))
+        if max_scroll <= 0.0:
+            return False
+        step = delta / 120.0 * 60.0  # 一格滚轮约一行（60px）
+        self._history_set_scroll(self._history_scroll_target - step, animate=True)
+        return True
+
+    def _history_scrollbar_pointer(self, etype, pos) -> bool:
+        """右侧滚动条：按住拖动或点击轨道跳转，与滚轮共用滚动偏移。"""
+        if etype == QEvent.Type.MouseButtonPress:
+            track = getattr(self, "_history_bar_track", None)
+            thumb = getattr(self, "_history_bar_thumb", None)
+            max_scroll = float(getattr(self, "_history_scroll_max", 0.0))
+            if track is None or thumb is None or max_scroll <= 0.0 or not track.contains(pos):
+                return False
+            thumb_h = thumb.height()
+            span = max(1.0, track.height() - thumb_h)
+            if thumb.contains(pos):
+                grab = pos.y() - thumb.y()
+                self._history_anim_timer.stop()
+                self._history_scroll_target = self._history_scroll
+            else:
+                grab = thumb_h / 2.0
+                target = max(0.0, min(max_scroll, (pos.y() - grab - track.y()) / span * max_scroll))
+                self._history_set_scroll(target, animate=True)
+            self._history_bar_drag = float(grab)
+            return True
+        grab = getattr(self, "_history_bar_drag", None)
+        if grab is None:
+            return False
+        if etype == QEvent.Type.MouseMove:
+            track = getattr(self, "_history_bar_track", None)
+            thumb = getattr(self, "_history_bar_thumb", None)
+            max_scroll = float(getattr(self, "_history_scroll_max", 0.0))
+            if track is None or thumb is None or max_scroll <= 0.0:
+                return True
+            span = max(1.0, track.height() - thumb.height())
+            target = max(0.0, min(max_scroll, (pos.y() - grab - track.y()) / span * max_scroll))
+            self._history_set_scroll(target, animate=False)
+            return True
+        if etype == QEvent.Type.MouseButtonRelease:
+            self._history_bar_drag = None
+            return True
+        return False
 
     def _compose_automation(self, cx, cw, H, controls, col, accent, deep, tint, tint_amount):
         title, subtitle = PAGE_HEADERS["automation"]
@@ -1387,15 +1618,8 @@ class WelfareMixin:
             _wrap(p, desc, QRectF(inner.x() + 56, inner.y() + 22, text_w, 34), 11, col["muted"])
             x = inner.x()
             py = inner.y() + 64
-            for text, active in (
-                ("01  手动记录 · 随时可用", False),
-                ("02  雷霆 / 微信福利站 · 自动", True),
-                ("03  完成状态自动同步", False),
-            ):
-                pw = _pill(p, x, py, 28, text, col["soft"] if active else col["alt"],
-                           col["accent"] if active else col["muted"], size=11, pad=11,
-                           weight=QFont.Weight.DemiBold if active else QFont.Weight.Medium,
-                           border=QColor(accent.red(), accent.green(), accent.blue(), 90) if active else None)
+            for text in ("01  手动记录 · 随时可用", "02  雷霆 / 微信福利站 · 自动", "03  完成状态自动同步"):
+                pw = _pill(p, x, py, 28, text, col["alt"], col["muted"], size=11, pad=11)
                 x += pw + 8
 
         controls.append(SoftCard(QRectF(cx, intro_y, cw, AUTOMATION_INTRO_H), radius=26, content=intro_content,
@@ -1493,26 +1717,19 @@ class WelfareMixin:
                         sub_right = "规划中 · 尚未启用"
                     P.text(p, sub_right, QRectF(inner.x() + w - 190, inner.y() + 24, 190, 16), 11,
                            col["muted"], align=RIGHT_ALIGN)
-                    P.text(p, "计划覆盖", QRectF(inner.x(), inner.y() + 40, 80, 16), 11, col["muted"],
+                    P.text(p, module["note"], QRectF(inner.x(), inner.y() + 42, w, 16), 11, col["muted"],
                            align=LEFT_ALIGN)
-                    x = inner.x()
-                    for item in module["scope"]:
-                        cw_chip = _pill(p, x, inner.y() + 58, 24, item, col["alt"], col["muted"],
-                                        size=11, pad=10.0)
-                        x += cw_chip + 6
-                    P.text(p, module["note"], QRectF(inner.x(), inner.y() + 85, w, 16), 11, col["muted"],
-                           align=LEFT_ALIGN)
-                    ly = inner.y() + 102
+                    ly = inner.y() + 60
                     p.setPen(col["divider"])
                     right_reserve = 240.0 if connected else 160.0
                     p.drawLine(int(inner.x()), int(ly), int(inner.x() + w - right_reserve), int(ly))
                     if connected:
-                        # 状态文案放不下时自动换行（卡片高度已预留两行空间）
-                        _wrap(p, bottom, QRectF(inner.x(), inner.y() + 105, max(60.0, w - right_reserve - 12.0),
-                                                inner.height() - 105.0),
+                        # 状态文案放不下时自动换行（卡片高度已预留换行空间）
+                        _wrap(p, bottom, QRectF(inner.x(), inner.y() + 66, max(60.0, w - right_reserve - 12.0),
+                                                inner.height() - 66.0),
                               11, bottom_color, weight=QFont.Weight.Medium)
                     else:
-                        P.text(p, "仅展示规划范围，不会执行任何操作", QRectF(inner.x(), inner.y() + 106, w - 150, 16),
+                        P.text(p, "仅展示规划范围，不会执行任何操作", QRectF(inner.x(), inner.y() + 66, w - 150, 16),
                                11, col["muted"], align=LEFT_ALIGN)
                 return content
 
@@ -1528,7 +1745,7 @@ class WelfareMixin:
                 )
                 switch.set_enabled(not any_running)
                 controls.append(switch)
-            btn_y = card_y + 20 + 101
+            btn_y = card_y + 20 + 62
             right = cx + cw - 22
             if connected:
                 if running_here:
@@ -1677,15 +1894,7 @@ class WelfareMixin:
         top_h, head_h, pager_h = 30.0, 26.0, 34.0
         rows_top = inner_y + top_h + 10.0 + head_h
         area_h = inner_h - (top_h + 10.0 + head_h) - pager_h - 4.0
-        rows_per_page = min(10, max(3, int((area_h + 4.0) // (CODE_ROW_H + 4.0))))
         pager_y = inner_y + inner_h - pager_h
-
-        filtered = self._filtered_codes()
-        page_count = max(1, (len(filtered) + rows_per_page - 1) // rows_per_page)
-        self._codes_page_count = page_count
-        self._codes_page = min(max(0, self._codes_page), page_count - 1)
-        page = self._codes_page
-        page_rows = filtered[page * rows_per_page:(page + 1) * rows_per_page]
 
         chk_col, status_col, expiry_col = 34.0, 86.0, 104.0
         rest = max(240.0, inner_w - chk_col - status_col - expiry_col)
@@ -1695,6 +1904,60 @@ class WelfareMixin:
         x_reward = x_code + code_col
         x_expiry = x_reward + reward_col
         x_status = x_expiry + expiry_col
+
+        root_font = P.font(11.5, QFont.Weight.Medium)
+        code_font = P.font(12.5, QFont.Weight.DemiBold)
+        root_fm = QFontMetricsF(root_font)
+        code_fm = QFontMetricsF(code_font)
+        wrap_flags = int(LEFT_ALIGN.value) | int(Qt.TextFlag.TextWordWrap.value)
+
+        def row_metrics(entry: dict) -> dict:
+            is_new = (bool(entry.get("new")) and entry["status"] == "pending"
+                      and not wechat_codes.is_expired(
+                          entry.get("expiry", ""), entry.get("article_date", "")))
+            new_w = 24.0 if is_new else 0.0
+            code_w = max(80.0, code_col - 8.0 - new_w - 4.0)
+            code_h = float(code_fm.boundingRect(
+                QRectF(0.0, 0.0, code_w, 4000.0), wrap_flags, entry["code"]).height())
+            reward_h = float(root_fm.boundingRect(
+                QRectF(0.0, 0.0, reward_col - 12.0, 4000.0), wrap_flags,
+                entry.get("reward", "")).height())
+            expiry_h = float(root_fm.boundingRect(
+                QRectF(0.0, 0.0, expiry_col - 8.0, 4000.0), wrap_flags,
+                entry.get("expiry", "") or "—").height())
+            return {
+                "is_new": is_new, "code_w": code_w,
+                "code_h": code_h, "reward_h": reward_h, "expiry_h": expiry_h,
+                "row_h": max(CODE_ROW_H, max(code_h, reward_h, expiry_h) + 16.0),
+            }
+
+        filtered = self._filtered_codes()
+        # 按奖励等文字换行后的实际高度动态计算行高，再按可用高度分页
+        pages: list = []
+        cur: list = []
+        cur_h = 0.0
+        for entry in filtered:
+            m = row_metrics(entry)
+            need = m["row_h"] if not cur else cur_h + 4.0 + m["row_h"]
+            if cur and (len(cur) >= 10 or need > area_h + 0.5):
+                pages.append(cur)
+                cur = []
+                need = m["row_h"]
+            cur.append((entry, m))
+            cur_h = need
+        if cur or not pages:
+            pages.append(cur)
+        page_count = max(1, len(pages))
+        self._codes_page_count = page_count
+        self._codes_page = min(max(0, self._codes_page), page_count - 1)
+        page = self._codes_page
+        anim_active = bool(self._codes_anim_playing and self._codes_anim_page == page)
+        anim_dir = self._codes_anim_dir
+        page_layout: list = []
+        rel = 0.0
+        for entry, m in pages[page]:
+            page_layout.append((rel, m, entry))
+            rel += m["row_h"] + 4.0
 
         batch_specs = (
             ("标记过期", "blocked", 72.0),
@@ -1729,7 +1992,7 @@ class WelfareMixin:
             P.text(p, "状态", QRectF(lx_status, hy, status_col, head_h), 11, col["muted"],
                    align=LEFT_ALIGN)
 
-            if not page_rows:
+            if not page_layout:
                 cy = l_rows_top + max(40.0, (area_h - 120.0) / 2.0)
                 _glyph(p, QRectF(inner.x() + (w - 54) / 2.0, cy, 54, 54), "令", col["soft"],
                        col["accent"], 22, radius=27)
@@ -1743,34 +2006,43 @@ class WelfareMixin:
                        weight=QFont.Weight.DemiBold, align=CENTER_ALIGN)
                 P.text(p, sub, QRectF(inner.x(), cy + 98, w, 18), 11.5, col["muted"], align=CENTER_ALIGN)
             else:
-                root_font = P.font(11.5, QFont.Weight.Medium)
-                code_font = P.font(12.5, QFont.Weight.DemiBold)
-                ry = l_rows_top
-                for entry in page_rows:
-                    row = QRectF(inner.x(), ry, w, CODE_ROW_H)
+                draw_flags = (int(LEFT_ALIGN.value) | int(Qt.AlignmentFlag.AlignTop.value)
+                              | int(Qt.TextFlag.TextWordWrap.value))
+                # 动画进行中每帧由 front_version 触发重绘，这里读取实时进度
+                live_anim = bool(self._codes_anim_playing and self._codes_anim_page == page
+                                 and self._codes_page == page)
+                progress = self._codes_anim_progress if live_anim else 1.0
+                sliding = progress < 1.0
+                if sliding:
+                    p.save()
+                    p.setOpacity(max(0.0, min(1.0, progress)))
+                    p.translate((1.0 - progress) * 56.0 * anim_dir, 0.0)
+                for rel_top, m, entry in page_layout:
+                    ry = l_rows_top + rel_top
+                    row_h = m["row_h"]
+                    row = QRectF(inner.x(), ry, w, row_h)
                     P.fill_round(p, row, 11, col["alt"])
                     P.stroke_round(p, row, 11, col["divider"])
-                    is_new = (bool(entry.get("new")) and entry["status"] == "pending"
-                              and not wechat_codes.is_expired(
-                                  entry.get("expiry", ""), entry.get("article_date", "")))
-                    new_w = 24.0 if is_new else 0.0
-                    code_w = max(80.0, code_col - 8.0 - new_w - 4.0)
-                    wrap_flags = int(LEFT_ALIGN.value) | int(Qt.TextFlag.TextWordWrap.value)
+                    is_new = m["is_new"]
+                    code_w = m["code_w"]
                     p.setFont(code_font)
                     p.setPen(col["text"])
-                    p.drawText(QRectF(lx_code + 4.0, ry, code_w, CODE_ROW_H),
-                               wrap_flags, entry["code"])
+                    p.drawText(QRectF(lx_code + 4.0, ry + (row_h - m["code_h"]) / 2.0,
+                                      code_w, m["code_h"] + 2.0),
+                               draw_flags, entry["code"])
                     if is_new:
-                        _pill(p, lx_code + code_col - 6.0 - 24.0, ry + (CODE_ROW_H - 20.0) / 2.0, 20,
+                        _pill(p, lx_code + code_col - 6.0 - 24.0, ry + (row_h - 20.0) / 2.0, 20,
                               "新", col["gold_soft"], col["gold"], size=10, pad=5.0,
                               weight=QFont.Weight.DemiBold)
                     p.setFont(root_font)
                     p.setPen(col["muted"])
-                    p.drawText(QRectF(lx_reward, ry, reward_col - 12.0, CODE_ROW_H),
-                               wrap_flags, entry.get("reward", ""))
+                    p.drawText(QRectF(lx_reward, ry + (row_h - m["reward_h"]) / 2.0,
+                                      reward_col - 12.0, m["reward_h"] + 2.0),
+                               draw_flags, entry.get("reward", ""))
                     p.setPen(col["text"])
-                    p.drawText(QRectF(lx_expiry, ry, expiry_col - 8.0, CODE_ROW_H),
-                               wrap_flags, entry.get("expiry", "") or "—")
+                    p.drawText(QRectF(lx_expiry, ry + (row_h - m["expiry_h"]) / 2.0,
+                                      expiry_col - 8.0, m["expiry_h"] + 2.0),
+                               draw_flags, entry.get("expiry", "") or "—")
                     status = entry["status"]
                     label = CODE_STATUS_LABELS.get(status, status)
                     if status == "pending":
@@ -1779,9 +2051,10 @@ class WelfareMixin:
                         s_bg, s_fg, s_border = col["soft"], col["accent"], accent_border
                     else:
                         s_bg, s_fg, s_border = col["danger_soft"], danger, danger_border
-                    _pill(p, lx_status, ry + (CODE_ROW_H - 22.0) / 2.0, 22, label, s_bg, s_fg,
+                    _pill(p, lx_status, ry + (row_h - 22.0) / 2.0, 22, label, s_bg, s_fg,
                           size=11, pad=9.0, weight=QFont.Weight.DemiBold, border=s_border)
-                    ry += CODE_ROW_H + 4.0
+                if sliding:
+                    p.restore()
             P.text(p, f"第 {page + 1} / {page_count} 页 · 共 {len(filtered)} 条",
                    QRectF(inner.x(), l_pager_y, 260.0, pager_h), 11.5, col["muted"], align=LEFT_ALIGN)
             if self._codes_notice:
@@ -1811,8 +2084,10 @@ class WelfareMixin:
                     p.setPen(QColor("#ffffff"))
                     p.drawText(box.adjusted(16.0, 8.0, -16.0, -8.0), n_flags, self._codes_notice)
 
-        controls.append(SoftCard(QRectF(cx, list_y, cw, list_h), radius=26, content=list_content,
-                                 tint=tint, tint_amount=tint_amount))
+        list_card = SoftCard(QRectF(cx, list_y, cw, list_h), radius=26, content=list_content,
+                             tint=tint, tint_amount=tint_amount)
+        controls.append(list_card)
+        self._codes_list_card = list_card
 
         # 顶部：状态筛选 + 批量操作
         fx = inner_x
@@ -1862,15 +2137,20 @@ class WelfareMixin:
                 color=deep, size=18.0,
             )
             controls.append(select_all)
-        for i, entry in enumerate(page_rows):
-            row_y = rows_top + i * (CODE_ROW_H + 4.0)
+        self._codes_row_checkboxes = []
+        for rel_top, m, entry in page_layout:
+            row_y = rows_top + rel_top
             cb = SoftCheckbox(
-                QRectF(cb_x, row_y + (CODE_ROW_H - 18.0) / 2.0, 18, 18),
+                QRectF(cb_x, row_y + (m["row_h"] - 18.0) / 2.0, 18, 18),
                 checked=entry["code"] in self._codes_selected,
                 on_toggled=lambda value, c=entry["code"]: self.set_code_selected(c, value),
                 color=deep, size=18.0,
             )
+            if anim_active:
+                cb.visible = False
+                cb.enabled = False
             controls.append(cb)
+            self._codes_row_checkboxes.append(cb)
 
         # 翻页
         next_x = inner_x + inner_w - 64.0
