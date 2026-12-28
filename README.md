@@ -40,7 +40,7 @@
 4. 运行环境：Windows 10 / 11（64 位）。
 
 - 配置、记录保存在 `Aether.exe` 同级的 `config.json`，`_glass_shaders/` 同样生成在 exe 同级目录；升级时保留 `config.json` 即可沿用账号与设置。
-- 压缩包内附带 `display_guard/`，用于按需启停 UU远程 / MuMu 的虚拟显示适配器与服务，避免常驻虚拟显示器导致 Aether 抓屏背景失效、自动化识别错位；如电脑装有 UU远程 或 MuMu，强烈建议按其中文说明 `README.md` 安装。
+- 压缩包内附带 `display_guard/`，用于按需启停 UU远程 / MuMu 的虚拟显示适配器与服务，避免常驻虚拟显示器导致 Aether 抓屏背景失效、自动化识别错位；如电脑装有 UU远程 或 MuMu，强烈建议按压缩包内《说明》安装。
 - 关闭已打开的窗口后重新启动，新版程序才会生效。
 
 ### 从源码运行（开发）
@@ -262,7 +262,7 @@ assets/              应用图标与 README 预览图
 
 - 源码发布：只需包含 `proto2.py`、`run.bat`、`ui/`、`modules/`、`assets/`、`README.md` 等；仓库 `.gitignore` 已排除本机配置与打包产物。
 - 打包成 exe：在 conda 环境（已装 PyInstaller）运行 `pyinstaller Aether.spec --noconfirm`，产物为 `dist/Aether/`（含 `Aether.exe` 与 `_internal/`，整个目录压缩为 `Aether.zip` 上传 GitHub Releases 即可）。`build/`、`dist/` 不提交仓库，打包产物走 GitHub Releases。
-- 打包前把 `dist/Aether/display_guard/` 与其中的 `README.md`（虚拟显示适配器按需启停脚本说明）一并放入产物目录再压缩分发（PyInstaller 重建时不会保留这些文件，需备份后放回）。
+- 打包前把 `dist/Aether/display_guard/` 与 `dist/Aether/说明.md`（虚拟显示适配器按需启停脚本说明）一并放入产物目录再压缩分发（PyInstaller 重建时不会保留这些文件，需备份后放回）。
 - 打包不会包含本机 `config.json`、`debug/`、`screenshots/`、`_glass_shaders/`；冻结版运行时把 `config.json` 与 `_glass_shaders/` 生成在 exe 同级目录，首次运行按默认配置启动。
 - 运行时会在程序目录自动生成 `_glass_shaders/`（补丁着色器），无需纳入版本库。
 - `config.json` 存有使用者的雷霆账号密码与本机模拟器路径，**发布前务必确认没有把本机的 `config.json` 打进分发包**。
