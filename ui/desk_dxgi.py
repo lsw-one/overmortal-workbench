@@ -33,6 +33,14 @@ _BIND_SHADER_RESOURCE = 0x8
 # 且随后几秒内重建可能持续失败；在这段时间内重试，成功后恢复 DXGI 路径而不是永久回退 BitBlt
 _RECOVER_SECONDS = 8.0
 _RECOVER_INTERVAL = 0.25
+# 重建后短暂窗口内过滤近黑帧：显示拓扑变化瞬间复制流可能给出空白黑帧，直接显示会让整个窗口闪黑
+_VERIFY_SECONDS = 2.5
+_BLACK_LUMA = 8.0
+_BLACK_GRID = ((0.1, 0.15), (0.5, 0.15), (0.9, 0.15),
+               (0.1, 0.5), (0.5, 0.5), (0.9, 0.5),
+               (0.1, 0.85), (0.5, 0.85), (0.9, 0.85))
+_USAGE_STAGING = 3
+_CPU_ACCESS_READ = 0x20000
 
 
 class _RECT(ctypes.Structure):
@@ -51,6 +59,15 @@ class _TEX2D_DESC(ctypes.Structure):
                 ("ArraySize", ctypes.c_uint), ("Format", ctypes.c_uint), ("SampleCount", ctypes.c_uint),
                 ("SampleQuality", ctypes.c_uint), ("Usage", ctypes.c_uint), ("BindFlags", ctypes.c_uint),
                 ("CPUAccessFlags", ctypes.c_uint), ("MiscFlags", ctypes.c_uint)]
+
+
+class _BOX(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_uint), ("top", ctypes.c_uint), ("front", ctypes.c_uint),
+                ("right", ctypes.c_uint), ("bottom", ctypes.c_uint), ("back", ctypes.c_uint)]
+
+
+class _MAPPED(ctypes.Structure):
+    _fields_ = [("pData", ctypes.c_void_p), ("RowPitch", ctypes.c_uint), ("DepthPitch", ctypes.c_uint)]
 
 
 def _vt(ptr, idx, restype, *argtypes):
@@ -102,6 +119,9 @@ class DxgiCapture(QObject):
         self._mon = (0, 0, 0, 0)
         self._tex_size = (0, 0)
         self._retired: list[tuple[float, int]] = []
+        self._verify_until = 0.0
+        self._stg = 0
+        self._stg_dev = 0
 
     # ---- 主线程接口 ----
     def set_window_rect(self, x: int, y: int, w: int, h: int) -> None:
@@ -153,11 +173,76 @@ class DxgiCapture(QObject):
         with self._state_lock:
             return self._rect
 
+    def _ensure_staging(self) -> int:
+        if self._stg and self._stg_dev == self.device:
+            return self._stg
+        if self._stg:
+            _release(self._stg)
+        self._stg = self._stg_dev = 0
+        if not self.device:
+            return 0
+        desc = _TEX2D_DESC()
+        desc.Width = 12
+        desc.Height = 12
+        desc.MipLevels = 1
+        desc.ArraySize = 1
+        desc.Format = _FMT_BGRA8
+        desc.SampleCount = 1
+        desc.Usage = _USAGE_STAGING
+        desc.CPUAccessFlags = _CPU_ACCESS_READ
+        tex = ctypes.c_void_p(0)
+        hr = _vt(self.device, 5, _HR, ctypes.POINTER(_TEX2D_DESC), ctypes.c_void_p,
+                 ctypes.POINTER(ctypes.c_void_p))(self.device, ctypes.byref(desc), None, ctypes.byref(tex))
+        if hr != 0 or not tex.value:
+            return 0
+        self._stg = tex.value
+        self._stg_dev = self.device
+        return self._stg
+
+    def _is_black_frame(self, src: int) -> bool:
+        """采样当前帧的 9 个小块判断是否近全黑（仅恢复后的短暂窗口内调用，只在后台线程用 D3D 上下文）。"""
+        try:
+            stg = self._ensure_staging()
+            mw, mh = self.width, self.height
+            ctx = self._ctx
+            if not stg or not ctx or mw < 8 or mh < 8:
+                return False
+            copy_region = _vt(ctx, 46, None, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint,
+                              ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint,
+                              ctypes.POINTER(_BOX))
+            for i, (fx, fy) in enumerate(_BLACK_GRID):
+                left = min(max(int(mw * fx) - 2, 0), mw - 4)
+                top = min(max(int(mh * fy) - 2, 0), mh - 4)
+                box = _BOX(left, top, 0, left + 4, top + 4, 1)
+                copy_region(ctx, stg, 0, (i % 3) * 4, (i // 3) * 4, 0, src, 0, ctypes.byref(box))
+            mapped = _MAPPED()
+            hr = _vt(ctx, 14, _HR, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
+                     ctypes.POINTER(_MAPPED))(ctx, stg, 0, 1, 0, ctypes.byref(mapped))
+            if hr != 0 or not mapped.pData:
+                return False
+            try:
+                raw = ctypes.string_at(mapped.pData, mapped.RowPitch * 12)
+            finally:
+                _vt(ctx, 15, None, ctypes.c_void_p, ctypes.c_uint)(ctx, stg, 0)
+            rs = gs = bs = 0
+            for row in range(12):
+                off = row * mapped.RowPitch
+                for col in range(12):
+                    p = off + col * 4
+                    bs += raw[p]
+                    gs += raw[p + 1]
+                    rs += raw[p + 2]
+            luma = (0.299 * rs + 0.587 * gs + 0.114 * bs) / 144.0
+            return luma < _BLACK_LUMA
+        except Exception:  # noqa: BLE001
+            return False
+
     def _run(self) -> None:
         try:
             if not self._setup() and not self._recover():
                 self.failed.emit()
                 return
+            self._verify_until = time.monotonic() + _VERIFY_SECONDS
             frame_info = (ctypes.c_ubyte * 256)()
             while not self._stop.is_set():
                 self._reap()
@@ -168,28 +253,35 @@ class DxgiCapture(QObject):
                 u = hr & 0xFFFFFFFF
                 if u == 0 and res.value:
                     src = _qi(res.value, _IID_ID3D11Texture2D)
+                    copied = False
                     if src:
                         with self.draw_lock:
-                            if self.texture:
+                            black = (time.monotonic() < self._verify_until
+                                     and self._is_black_frame(src))
+                            if not black and self.texture:
                                 _vt(self._ctx, 47, None, ctypes.c_void_p, ctypes.c_void_p)(
                                     self._ctx, self.texture, src)
                                 with self._state_lock:
                                     self.seq += 1
+                                copied = True
                         _release(src)
                     _release(res.value)
                     _vt(self._dupl, 14, _HR)(self._dupl)
-                    self.frame_ready.emit()
+                    if copied:
+                        self.frame_ready.emit()
                 elif u == _ACCESS_LOST:
                     self._release_stream()
                     if not self._recover():
                         self.failed.emit()
                         return
+                    self._verify_until = time.monotonic() + _VERIFY_SECONDS
                 elif u == _WAIT_TIMEOUT:
                     continue
                 else:
                     if not self._recover():
                         self.failed.emit()
                         return
+                    self._verify_until = time.monotonic() + _VERIFY_SECONDS
         except Exception:  # noqa: BLE001 - COM 调用异常/崩溃时通知主线程回退 BitBlt
             self.failed.emit()
         finally:
@@ -338,6 +430,9 @@ class DxgiCapture(QObject):
             self._dupl = 0
 
     def _teardown(self) -> None:
+        if self._stg:
+            _release(self._stg)
+            self._stg = self._stg_dev = 0
         self._release_stream()
         if self._out1:
             _release(self._out1)
