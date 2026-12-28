@@ -6,8 +6,18 @@ from collections import deque
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import QFileDialog
 
 from liquid_glass import painter as P
@@ -183,6 +193,7 @@ class WelfareMixin:
         self._auto_paused = False
         self._auto_failed = False
         self._auto_status = ""
+        self._wechat_need_login = False
         self._auto_control: RunControl | None = None
         self._auto_events: deque = deque()
         self._auto_timer = QTimer(self)
@@ -549,6 +560,19 @@ class WelfareMixin:
         HISTORY_ENTRIES.insert(0, item)
         task["last"] = f"今天 {now.strftime('%H:%M')}"
 
+    def _sync_sign_companions(self, platform: dict, task: dict, mode: str = "手动") -> None:
+        """福利站每周第一次每日签到完成后，小程序里「每周签到」同步完成，今日福利一并标记。"""
+        if platform["name"] != wechat_welfare.PLATFORM_NAME or task["title"] != "每日签到":
+            return
+        for other in platform["tasks"]:
+            if other["title"] not in wechat_welfare.SIGN_COMPANION_TITLES or _task_done(other):
+                continue
+            if other["kind"] == "binary":
+                other["done"] = True
+            else:
+                other["value"] = int(other["target"])
+            self._note_task_done(platform, other, mode=mode)
+
     # ---------- 自动执行：后台线程按顺序跑各平台任务，主线程轮询刷新界面与记录 ----------
     def _enabled_platforms(self) -> list[str]:
         """按 PLANNED_MODULES 的顺序（雷霆 → 福利站）返回已接入且启用的模块 key。"""
@@ -586,6 +610,8 @@ class WelfareMixin:
             self._auto_status = "未启用任何已接入的自动化模块，请先在自动化页启用"
             self._rebuild()
             return
+        if "wechat_mini" in platforms:
+            self._wechat_need_login = False
         self._auto_platform = platforms[0]
         self._auto_running = True
         self._auto_paused = False
@@ -611,6 +637,13 @@ class WelfareMixin:
         else:
             control.pause()
             self._auto_paused = True
+        self._rebuild()
+
+    def confirm_wechat_logged_in(self) -> None:
+        """手动确认已登录微信：消除今日福利里的登录提示。"""
+        if not self._wechat_need_login:
+            return
+        self._wechat_need_login = False
         self._rebuild()
 
     def stop_automation(self) -> None:
@@ -663,6 +696,8 @@ class WelfareMixin:
                     ok, lines = False, [f"未接入的模块：{names.get(key, key)}"]
             except Exception as exc:  # noqa: BLE001 - 后台线程兜底，单模块异常不阻断后续模块
                 ok, lines = False, [f"执行异常：{exc}"]
+            if key == "wechat_mini":
+                emit("login_hint", any(wechat_welfare.WECHAT_LOGIN_MSG in line for line in lines))
             lines_out.extend(lines)
             if ok:
                 ok_count += 1
@@ -698,6 +733,9 @@ class WelfareMixin:
                 dirty = True
             elif kind == "phase":
                 self._auto_platform = str(payload)
+                dirty = True
+            elif kind == "login_hint":
+                self._wechat_need_login = bool(payload)
                 dirty = True
             elif kind == "task":
                 platform_key, key = payload
@@ -740,6 +778,7 @@ class WelfareMixin:
                 task["value"] = int(task["target"])
             if not was_done:
                 self._note_task_done(platform, task, mode="自动")
+            self._sync_sign_companions(platform, task, mode="自动")
             return True
         return False
 
@@ -887,6 +926,19 @@ class WelfareMixin:
                 font_size=12.5,
             ))
             self._tour_mark("dashboard_auto", QRectF(cx + cw - 136.0, 45, 136.0, 34))
+        if self._wechat_need_login:
+            # 自动执行因微信未登录失败时，在按钮下方提示并提供「已登录」手动消除
+            controls.append(SoftButton(
+                QRectF(cx + cw - 68.0, 84.0, 68.0, 27.0),
+                "已登录",
+                tint=QColor("#ffffff"),
+                tint_amount=0.05,
+                text_color=col["text"],
+                on_clicked=self.confirm_wechat_logged_in,
+                font_size=11.0,
+            ))
+
+        # Hero 卡：全屏唯一 L1 主角大数字（轻字重 + 基线对齐 + 等宽数字 + -2px 光学补偿）
 
         # Hero 卡：全屏唯一 L1 主角大数字（轻字重 + 基线对齐 + 等宽数字 + -2px 光学补偿）
         def hero_content(p: QPainter, inner: QRectF) -> None:
@@ -1007,6 +1059,7 @@ class WelfareMixin:
                             return  # 已完成不能在这里取消，只能在完成记录里删除
                         task["done"] = True
                         self._note_task_done(platform, task)
+                        self._sync_sign_companions(platform, task)
                         self._sync()
 
                     btn.on_clicked = binary_click
@@ -1061,12 +1114,34 @@ class WelfareMixin:
         header_w = min(560.0, max(cw - 152.0, 200.0))
 
         def extras(p: QPainter) -> None:
+            # 提示文字划入标题卡玻璃边缘时用渐变淡出，形成逐渐被玻璃覆盖的效果
+            glass_right = cx + header_w
+            fade_w = 26.0
+
+            def fade_pen(base: QColor) -> QPen:
+                grad = QLinearGradient(glass_right, 0.0, glass_right + fade_w, 0.0)
+                c0 = QColor(base)
+                c0.setAlpha(0)
+                c1 = QColor(base)
+                c1.setAlpha(255)
+                grad.setColorAt(0.0, c0)
+                grad.setColorAt(1.0, c1)
+                return QPen(QBrush(grad), 1.0)
+
+            if self._wechat_need_login:
+                hint_font = P.font(11.5, QFont.Weight.Medium)
+                hint_fm = QFontMetricsF(hint_font)
+                hint_text = "请先手动登录微信"
+                hint_w = float(hint_fm.horizontalAdvance(hint_text))
+                hint_right = cx + cw - 68.0 - 10.0
+                baseline = 84.0 + 27.0 / 2.0 + float(hint_fm.capHeight()) / 2.0
+                p.setFont(hint_font)
+                p.setPen(fade_pen(col["danger"]))
+                p.drawText(QPointF(hint_right - hint_w, baseline), hint_text)
             if not self._auto_status:
                 return
             x0 = cx + header_w + 12.0
             x1 = cx + cw - (176.0 if self._auto_running else 136.0) - 14.0
-            if x1 - x0 < 80.0:
-                return
             if self._auto_running:
                 color = col["accent"] if self._auto_paused else col["muted"]
                 status = ("已暂停 · " + self._auto_status) if self._auto_paused else self._auto_status
@@ -1074,10 +1149,43 @@ class WelfareMixin:
                 color = col["danger"] if self._auto_failed else col["accent"]
                 status = self._auto_status
             font = P.font(11.5, QFont.Weight.Medium)
-            text = QFontMetricsF(font).elidedText(status, Qt.TextElideMode.ElideRight, int(x1 - x0))
+            fm = QFontMetricsF(font)
             p.setFont(font)
-            p.setPen(color)
-            p.drawText(QRectF(x0, 45, x1 - x0, 34), int(RIGHT_ALIGN.value), text)
+            p.setPen(fade_pen(color))
+            # 布局宽度不小于初始窗口下的可用宽度，变窄时整块文字左移并被玻璃渐变覆盖
+            layout_w = max(x1 - x0, 210.0)
+            # 超过一行时按「前缀：正文」换行：正文各行对齐到冒号右侧，且最多两行
+            colon = status.find("：")
+            if 0 < colon <= 6:
+                prefix, body = status[:colon + 1], status[colon + 1:]
+            else:
+                prefix, body = "", status
+            prefix_w = float(fm.horizontalAdvance(prefix))
+            body_w = max(20.0, layout_w - prefix_w)
+            row1 = ""
+            idx = 0
+            while idx < len(body):
+                ch = body[idx]
+                if row1 and float(fm.horizontalAdvance(row1 + ch)) > body_w:
+                    break
+                row1 += ch
+                idx += 1
+            rows = [row1]
+            if idx < len(body):
+                rows.append(str(fm.elidedText(body[idx:], Qt.TextElideMode.ElideRight, int(body_w))))
+            line_h = float(fm.boundingRect(
+                QRectF(0.0, 0.0, layout_w, 2000.0),
+                int(Qt.AlignmentFlag.AlignLeft.value) | int(Qt.TextFlag.TextWordWrap.value),
+                "测\n测").height()) / 2.0
+            block_w = prefix_w + max(float(fm.horizontalAdvance(row)) for row in rows)
+            block_x = x1 - block_w
+            top = 62.0 - line_h * len(rows) / 2.0
+            if prefix:
+                p.drawText(QRectF(block_x, top, prefix_w + 2.0, line_h), int(LEFT_ALIGN.value), prefix)
+            body_x = block_x + prefix_w
+            for i, row in enumerate(rows):
+                p.drawText(QRectF(body_x, top + i * line_h, body_w + 2.0, line_h),
+                           int(LEFT_ALIGN.value), row)
 
         return extras
 
@@ -1360,11 +1468,10 @@ class WelfareMixin:
                     right_reserve = 240.0 if connected else 160.0
                     p.drawLine(int(inner.x()), int(ly), int(inner.x() + w - right_reserve), int(ly))
                     if connected:
-                        font = P.font(11, QFont.Weight.Medium)
-                        elided = QFontMetricsF(font).elidedText(
-                            bottom, Qt.TextElideMode.ElideRight, int(max(60.0, w - right_reserve - 12.0)))
-                        P.text(p, elided, QRectF(inner.x(), inner.y() + 106, w - right_reserve, 16), 11,
-                               bottom_color, weight=QFont.Weight.Medium, align=LEFT_ALIGN)
+                        # 状态文案放不下时自动换行（卡片高度已预留两行空间）
+                        _wrap(p, bottom, QRectF(inner.x(), inner.y() + 105, max(60.0, w - right_reserve - 12.0),
+                                                inner.height() - 105.0),
+                              11, bottom_color, weight=QFont.Weight.Medium)
                     else:
                         P.text(p, "仅展示规划范围，不会执行任何操作", QRectF(inner.x(), inner.y() + 106, w - 150, 16),
                                11, col["muted"], align=LEFT_ALIGN)
@@ -1472,32 +1579,42 @@ class WelfareMixin:
         fetch_btn_x = cx + cw - 22.0 - fetch_w
         block_btn_x = fetch_btn_x - 8.0 - block_w
 
+        fetch_status = self._codes_status
+        if not fetch_status:
+            if self._codes_fetched_at:
+                fetch_status = (f"上次获取：{self._codes_fetched_at} · 之后只检索新发布的文章；"
+                                "截止时间已过的密令会自动标记为已过期。")
+            else:
+                fetch_status = ("尚未获取密令：首次获取会读取相册全部历史文章，之后只检索新发布的文章；"
+                                "截止时间已过的密令会自动标记为已过期。")
+        if self._codes_running:
+            desc_color = col["accent"]
+        elif self._codes_failed:
+            desc_color = danger
+        else:
+            desc_color = col["muted"]
+        desc_text_w = max(120.0, cw - 44.0 - 276.0)
+        desc_font = P.font(11.5, QFont.Weight.Medium)
+        desc_bh = float(QFontMetricsF(desc_font).boundingRect(
+            QRectF(0.0, 0.0, desc_text_w, 2000.0),
+            int(Qt.AlignmentFlag.AlignLeft.value) | int(Qt.TextFlag.TextWordWrap.value), fetch_status).height())
+        # 状态文案变长或窗口变窄时自动加高卡片，保证换行后的文字完整显示
+        fetch_h = max(CODE_FETCH_H, 27.0 + desc_bh + 20.0 + 8.0)
+
         def fetch_content(p: QPainter, inner: QRectF) -> None:
             w = inner.width()
             P.text(p, "密令爬取", QRectF(inner.x(), inner.y(), 120, 24), 17, col["text"],
                    weight=QFont.Weight.DemiBold, align=LEFT_ALIGN)
-            status = self._codes_status
-            if not status:
-                if self._codes_fetched_at:
-                    status = (f"上次获取：{self._codes_fetched_at} · 之后只检索新发布的文章；"
-                              "截止时间已过的密令会自动标记为已过期。")
-                else:
-                    status = ("尚未获取密令：首次获取会读取相册全部历史文章，之后只检索新发布的文章；"
-                              "截止时间已过的密令会自动标记为已过期。")
-            if self._codes_running:
-                desc_color = col["accent"]
-            elif self._codes_failed:
-                desc_color = danger
-            else:
-                desc_color = col["muted"]
             text_w = max(120.0, w - 276.0)
-            _wrap(p, status, QRectF(inner.x(), inner.y() + 27, text_w, 36), 11.5, desc_color)
+            _wrap(p, fetch_status, QRectF(inner.x(), inner.y() + 27, text_w, max(20.0, inner.height() - 27.0)),
+                  11.5, desc_color)
 
-        controls.append(SoftCard(QRectF(cx, fetch_y, cw, CODE_FETCH_H), radius=26,
+        controls.append(SoftCard(QRectF(cx, fetch_y, cw, fetch_h), radius=26,
                                  content=fetch_content, tint=tint, tint_amount=tint_amount))
-        self._tour_mark("codes_fetch", QRectF(cx, fetch_y, cw, CODE_FETCH_H))
+        self._tour_mark("codes_fetch", QRectF(cx, fetch_y, cw, fetch_h))
+        fetch_btn_y = fetch_y + max(35.0, (fetch_h - 34.0) / 2.0)
         fetch_btn = SoftButton(
-            QRectF(fetch_btn_x, fetch_y + 35.0, fetch_w, 34),
+            QRectF(fetch_btn_x, fetch_btn_y, fetch_w, 34),
             "正在获取…" if self._codes_running else ("获取全部密令" if not self._codes_fetched_at else "获取新密令"),
             tint=deep, tint_amount=0.85, text_color=QColor("#ffffff"),
             on_clicked=self.fetch_codes, font_size=12.0,
@@ -1505,7 +1622,7 @@ class WelfareMixin:
         fetch_btn.set_enabled(not self._codes_running and not self._exchange_running)
         controls.append(fetch_btn)
         block_btn = SoftButton(
-            QRectF(block_btn_x, fetch_y + 35.0, block_w, 34), "全部标记过期",
+            QRectF(block_btn_x, fetch_btn_y, block_w, 34), "全部标记过期",
             tint=danger, tint_amount=0.28, text_color=danger,
             on_clicked=self.block_all_codes, font_size=12.0,
         )
@@ -1514,7 +1631,7 @@ class WelfareMixin:
         controls.append(block_btn)
 
         # ---------- 列表卡片 ----------
-        list_y = fetch_y + CODE_FETCH_H + 12.0
+        list_y = fetch_y + fetch_h + 12.0
         list_h = max(H - LAYOUT_MARGIN - list_y, 300.0)
         inner_x, inner_y = cx + 22.0, list_y + 20.0
         inner_w, inner_h = cw - 44.0, list_h - 40.0
@@ -1599,28 +1716,22 @@ class WelfareMixin:
                                   entry.get("expiry", ""), entry.get("article_date", "")))
                     new_w = 24.0 if is_new else 0.0
                     code_w = max(80.0, code_col - 8.0 - new_w - 4.0)
-                    code_text = QFontMetricsF(code_font).elidedText(
-                        entry["code"], Qt.TextElideMode.ElideRight, int(code_w))
+                    wrap_flags = int(LEFT_ALIGN.value) | int(Qt.TextFlag.TextWordWrap.value)
                     p.setFont(code_font)
                     p.setPen(col["text"])
                     p.drawText(QRectF(lx_code + 4.0, ry, code_w, CODE_ROW_H),
-                               int(LEFT_ALIGN.value) | int(Qt.AlignmentFlag.AlignVCenter), code_text)
+                               wrap_flags, entry["code"])
                     if is_new:
                         _pill(p, lx_code + code_col - 6.0 - 24.0, ry + (CODE_ROW_H - 20.0) / 2.0, 20,
                               "新", col["gold_soft"], col["gold"], size=10, pad=5.0,
                               weight=QFont.Weight.DemiBold)
-                    reward = QFontMetricsF(root_font).elidedText(
-                        entry.get("reward", ""), Qt.TextElideMode.ElideRight, int(reward_col - 14.0))
                     p.setFont(root_font)
                     p.setPen(col["muted"])
                     p.drawText(QRectF(lx_reward, ry, reward_col - 12.0, CODE_ROW_H),
-                               int(LEFT_ALIGN.value) | int(Qt.AlignmentFlag.AlignVCenter), reward)
-                    expiry = QFontMetricsF(root_font).elidedText(
-                        entry.get("expiry", "") or "—", Qt.TextElideMode.ElideRight, int(expiry_col - 10.0))
-                    p.setFont(root_font)
+                               wrap_flags, entry.get("reward", ""))
                     p.setPen(col["text"])
                     p.drawText(QRectF(lx_expiry, ry, expiry_col - 8.0, CODE_ROW_H),
-                               int(LEFT_ALIGN.value) | int(Qt.AlignmentFlag.AlignVCenter), expiry)
+                               wrap_flags, entry.get("expiry", "") or "—")
                     status = entry["status"]
                     label = CODE_STATUS_LABELS.get(status, status)
                     if status == "pending":
@@ -1636,11 +1747,30 @@ class WelfareMixin:
                    QRectF(inner.x(), l_pager_y, 260.0, pager_h), 11.5, col["muted"], align=LEFT_ALIGN)
             if self._codes_notice:
                 nw = _pill_w(self._codes_notice, 12, 16.0, QFont.Weight.DemiBold)
-                nx = inner.x() + (w - nw) / 2.0
-                ny = l_rows_top + (l_pager_y - l_rows_top - 34.0) / 2.0
-                _pill(p, nx, ny, 34, self._codes_notice,
-                      danger if self._codes_notice_danger else deep,
-                      QColor("#ffffff"), size=12, pad=16.0, weight=QFont.Weight.DemiBold)
+                if nw <= w - 8.0:
+                    nx = inner.x() + (w - nw) / 2.0
+                    ny = l_rows_top + (l_pager_y - l_rows_top - 34.0) / 2.0
+                    _pill(p, nx, ny, 34, self._codes_notice,
+                          danger if self._codes_notice_danger else deep,
+                          QColor("#ffffff"), size=12, pad=16.0, weight=QFont.Weight.DemiBold)
+                else:
+                    # 提示文字超宽时限定宽度并自动换行
+                    box_w = w - 8.0
+                    n_font = P.font(12, QFont.Weight.DemiBold)
+                    n_fm = QFontMetricsF(n_font)
+                    n_flags = (int(Qt.AlignmentFlag.AlignHCenter.value)
+                               | int(Qt.AlignmentFlag.AlignTop.value)
+                               | int(Qt.TextFlag.TextWordWrap.value))
+                    bh = float(n_fm.boundingRect(QRectF(0.0, 0.0, box_w - 32.0, 2000.0), n_flags,
+                                                 self._codes_notice).height())
+                    box_h = max(34.0, bh + 16.0)
+                    by = l_rows_top + max(0.0, (l_pager_y - l_rows_top - box_h) / 2.0)
+                    box = QRectF(inner.x() + 4.0, by, box_w, box_h)
+                    P.fill_round(p, box, min(17.0, box_h / 2.0),
+                                 danger if self._codes_notice_danger else deep)
+                    p.setFont(n_font)
+                    p.setPen(QColor("#ffffff"))
+                    p.drawText(box.adjusted(16.0, 8.0, -16.0, -8.0), n_flags, self._codes_notice)
 
         controls.append(SoftCard(QRectF(cx, list_y, cw, list_h), radius=26, content=list_content,
                                  tint=tint, tint_amount=tint_amount))

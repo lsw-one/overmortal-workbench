@@ -502,19 +502,37 @@ class OuterRoadMixin:
             status_text = "未运行"
             status_color = col["text"]
 
+        desc_line = "开始后自动从 0 进入挑战主界面：启动模拟器 → 检测登录 → 主界面右滑 → 虚天之门 → 域外古路"
+        wrap_top_flags = (int(Qt.AlignmentFlag.AlignLeft.value)
+                          | int(Qt.AlignmentFlag.AlignTop.value)
+                          | int(Qt.TextFlag.TextWordWrap.value))
+        inner_w = max(120.0, cw - 44.0)
+        status_text_w = max(120.0, inner_w - 210.0)
+        status_font = P.font(15, QFont.Weight.DemiBold)
+        status_h = max(24.0, float(QFontMetricsF(status_font).boundingRect(
+            QRectF(0.0, 0.0, status_text_w, 2000.0), wrap_top_flags, status_text).height()) + 1.0)
+        device_text_w = max(80.0, inner_w - 4.0)
+        device_h = max(18.0, float(QFontMetricsF(P.font(11.5, QFont.Weight.Medium)).boundingRect(
+            QRectF(0.0, 0.0, device_text_w, 2000.0), wrap_top_flags, device_line).height()) + 1.0)
+        desc_h = max(16.0, float(QFontMetricsF(P.font(11, QFont.Weight.Medium)).boundingRect(
+            QRectF(0.0, 0.0, device_text_w, 2000.0), wrap_top_flags, desc_line).height()) + 1.0)
+        device_y = 20.0 + status_h + 4.0
+        desc_y = device_y + device_h + 6.0
+        # 状态/设备/说明文字放不下时自动换行，按换行后的高度撑高状态卡
+        status_card_h = max(_RUN_STATUS_H, desc_y + desc_h + 40.0)
+
         def status_content(p: QPainter, inner: QRectF) -> None:
             P.text(p, "运行状态", QRectF(inner.x(), inner.y(), 120, 16), 11, col["muted"], align=LEFT_ALIGN)
             text_w = max(120.0, inner.width() - 210.0)
-            font = P.font(15, QFont.Weight.DemiBold)
-            elided = QFontMetricsF(font).elidedText(status_text, Qt.TextElideMode.ElideRight, int(text_w))
-            P.text(p, elided, QRectF(inner.x(), inner.y() + 20, text_w, 24), 15, status_color,
-                   weight=QFont.Weight.DemiBold, align=LEFT_ALIGN)
-            P.text(p, device_line, QRectF(inner.x(), inner.y() + 48, inner.width() - 4, 18), 11.5,
-                   device_color, align=LEFT_ALIGN)
-            P.text(p, "开始后自动从 0 进入挑战主界面：启动模拟器 → 检测登录 → 主界面右滑 → 虚天之门 → 域外古路",
-                   QRectF(inner.x(), inner.y() + 72, inner.width() - 4, 16), 11, col["muted"], align=LEFT_ALIGN)
+            p.setFont(status_font)
+            p.setPen(status_color)
+            p.drawText(QRectF(inner.x(), inner.y() + 20.0, text_w, status_h), wrap_top_flags, status_text)
+            _wrap(p, device_line, QRectF(inner.x(), inner.y() + device_y, inner.width() - 4.0, device_h),
+                  11.5, device_color)
+            _wrap(p, desc_line, QRectF(inner.x(), inner.y() + desc_y, inner.width() - 4.0, desc_h),
+                  11, col["muted"])
 
-        controls.append(SoftCard(QRectF(cx, status_y, cw, _RUN_STATUS_H), radius=26, content=status_content,
+        controls.append(SoftCard(QRectF(cx, status_y, cw, status_card_h), radius=26, content=status_content,
                                  tint=tint, tint_amount=tint_amount))
         btn_y = status_y + 22
         right = cx + cw - 22
@@ -550,11 +568,33 @@ class OuterRoadMixin:
             ))
             self._tour_mark("outer_run_button", QRectF(right - 120, btn_y, 120, 36))
 
-        log_y = status_y + _RUN_STATUS_H + 10.0
+        log_y = status_y + status_card_h + 10.0
         log_h = max(150.0, H - log_y - 24.0)
         self._prune_outer_logs()
         logs = list(self._outer_logs)
-        line_count = max(1, int((log_h - 40.0 - 32.0) // _LOG_LINE_H))
+        log_font = P.font(11.5, QFont.Weight.Normal)
+        log_fm = QFontMetricsF(log_font)
+        time_w = float(log_fm.horizontalAdvance("00:00:00")) + 14.0
+        log_inner_w = max(100.0, cw - 44.0)
+        msg_w = max(60.0, log_inner_w - 4.0 - time_w)
+        log_wrap_flags = (int(Qt.AlignmentFlag.AlignLeft.value)
+                          | int(Qt.AlignmentFlag.AlignTop.value)
+                          | int(Qt.TextFlag.TextWordWrap.value))
+
+        def msg_metrics(msg: str) -> tuple[float, float]:
+            bh = float(log_fm.boundingRect(QRectF(0.0, 0.0, msg_w, 4000.0), log_wrap_flags, msg).height()) + 1.0
+            return max(_LOG_LINE_H, bh + 3.0), bh
+
+        log_avail_h = max(_LOG_LINE_H, (log_h - 40.0) - 34.0)
+        shown: list = []
+        used = 0.0
+        for entry in reversed(logs):
+            entry_h, _entry_bh = msg_metrics(entry[1])
+            if shown and used + entry_h > log_avail_h:
+                break
+            shown.append(entry)
+            used += entry_h
+        shown.reverse()
 
         def log_content(p: QPainter, inner: QRectF) -> None:
             P.text(p, "操作日志", QRectF(inner.x(), inner.y() + 4, 120, 22), 16, col["text"],
@@ -563,24 +603,21 @@ class OuterRoadMixin:
                    QRectF(inner.x() + inner.width() - 250, inner.y() + 8, 250, 16),
                    11, col["muted"], align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             if not logs:
-                P.text(p, "暂无日志：点击「开始托管」后，会自动启动模拟器、进入域外古路并开始挂机。",
-                       QRectF(inner.x(), inner.y() + 40, inner.width() - 4, 18), 11.5, col["muted"],
-                       align=LEFT_ALIGN)
+                _wrap(p, "暂无日志：点击「开始托管」后，会自动启动模拟器、进入域外古路并开始挂机。",
+                      QRectF(inner.x(), inner.y() + 38, inner.width() - 4, 56), 11.5, col["muted"])
                 return
-            shown = logs[-line_count:]
-            font = P.font(11.5, QFont.Weight.Normal)
-            fm = QFontMetricsF(font)
-            time_w = fm.horizontalAdvance("00:00:00") + 14.0
             msg_x = inner.x() + time_w
-            msg_w = max(60.0, inner.width() - 4.0 - time_w)
-            y = inner.y() + 34
+            y = inner.y() + 34.0
             for dt, msg in shown:
+                entry_h, bh = msg_metrics(msg)
                 P.text(p, dt.strftime("%H:%M:%S"), QRectF(inner.x(), y, time_w - 6.0, _LOG_LINE_H), 11.5,
                        col["muted"], align=LEFT_ALIGN)
-                elided = fm.elidedText(msg, Qt.TextElideMode.ElideRight, int(msg_w))
-                P.text(p, elided, QRectF(msg_x, y, msg_w, _LOG_LINE_H), 11.5,
-                       col["text"], weight=QFont.Weight.Normal, align=LEFT_ALIGN)
-                y += _LOG_LINE_H
+                p.setFont(log_font)
+                p.setPen(col["text"])
+                # 长日志换行显示，不再单行省略
+                p.drawText(QRectF(msg_x, y + max(0.0, (entry_h - bh) / 2.0), msg_w, bh),
+                           log_wrap_flags, msg)
+                y += entry_h
 
         controls.append(SoftCard(QRectF(cx, log_y, cw, log_h), radius=26, content=log_content,
                                  tint=tint, tint_amount=tint_amount))

@@ -1,7 +1,8 @@
 """一念逍遥手游福利站（微信小程序）桌面自动化。
 
-流程：打开微信 → 进入微信 → 打开桌面快捷方式（或微信链接）拉起小程序 → 窗口置顶 →
-福利 → 立即签到 → 一键领取（处理「开启提醒」覆盖层）→ 全部关闭。
+流程：打开微信 → 进入微信 → 打开桌面快捷方式（或微信链接）拉起小程序（未响应时清理小程序
+容器重试，仍不行则在微信里搜索打开）→ 窗口置顶 → 福利 → 立即签到 → 一键领取
+（处理「开启提醒」覆盖层）→ 全部关闭。
 界面定位用窗口截图 + RapidOCR，点击用 pyautogui，均为本机桌面操作，不注入微信进程。
 自动化需要电脑已安装并登录微信。
 """
@@ -23,14 +24,19 @@ from .ui import AutomationStopped, RunControl
 PLATFORM_NAME = "一念逍遥手游福利站"
 SHORTCUT_NAME = "一念逍遥手游福利站"
 WECHAT_MISSING_MSG = "自动化需要电脑下载微信"
+WECHAT_LOGIN_MSG = "微信尚未登录，请先在电脑上登录微信后重试"
 APPLET_URL = "weixin://launchapplet/?app_id=wxeee34e40e90274b7"
+SEARCH_KEYWORD = "一念逍遥手游福利站小程序"
 
 # 自动化任务 key → 福利模块「今日福利」里的任务标题
 WELFARE_TASK_TITLES = {
     "sign": "每日签到",
 }
+# 每周第一次每日签到完成后，小程序里「每周签到」会同步完成，今日福利里一并标记
+SIGN_COMPANION_TITLES = ("每周签到",)
 
 _EXE_NAMES = ("weixin.exe", "wechat.exe")
+_APPLET_PROCS = ("wechatappex.exe", "weixinappex.exe")
 _OCR_ENGINE = None
 
 
@@ -71,14 +77,14 @@ def _proc_name(pid: int) -> str:
         return ""
 
 
-def _top_windows() -> list[tuple[int, str, int]]:
+def _top_windows(visible_only: bool = True) -> list[tuple[int, str, int]]:
     import win32gui
     import win32process
     windows: list[tuple[int, str, int]] = []
 
     def collect(hwnd, _param):
         try:
-            if not win32gui.IsWindowVisible(hwnd):
+            if visible_only and not win32gui.IsWindowVisible(hwnd):
                 return True
             title = win32gui.GetWindowText(hwnd) or ""
             pid = win32process.GetWindowThreadProcessId(hwnd)[1]
@@ -104,6 +110,18 @@ def _window_size(hwnd: int) -> tuple[int, int]:
     return right - left, bottom - top
 
 
+def _window_normal_size(hwnd: int) -> tuple[int, int]:
+    """窗口还原后的尺寸：关闭到托盘时窗口最小化在 -32000，GetWindowRect 尺寸不可靠。"""
+    try:
+        import win32gui
+        rc = win32gui.GetWindowPlacement(hwnd)[4]
+        if rc and len(rc) == 4:
+            return int(rc[2]) - int(rc[0]), int(rc[3]) - int(rc[1])
+    except Exception:
+        pass
+    return 0, 0
+
+
 def _plausible(hwnd: int, min_w: int = 240, min_h: int = 300) -> bool:
     try:
         w, h = _window_size(hwnd)
@@ -112,10 +130,36 @@ def _plausible(hwnd: int, min_w: int = 240, min_h: int = 300) -> bool:
     return w >= min_w and h >= min_h
 
 
+def _is_tray_window(hwnd: int) -> bool:
+    import win32gui
+    try:
+        cls = win32gui.GetClassName(hwnd) or ""
+        title = win32gui.GetWindowText(hwnd) or ""
+    except Exception:
+        return True
+    return "TrayIcon" in cls or "TrayIcon" in title
+
+
 def _wechat_main_windows() -> list[int]:
     out = []
     for hwnd, _title, pid in _top_windows():
-        if _proc_name(pid) in _EXE_NAMES and _plausible(hwnd):
+        if _proc_name(pid) in _EXE_NAMES and not _is_tray_window(hwnd) and _plausible(hwnd):
+            out.append(hwnd)
+    if out:
+        return out
+    # 关闭主窗口会收起到托盘（窗口隐藏但进程仍在），此时直接重新启动会弹出扫码登录窗，应优先唤起隐藏的主窗口
+    import win32gui
+    for hwnd, _title, pid in _top_windows(visible_only=False):
+        if _proc_name(pid) not in _EXE_NAMES or _is_tray_window(hwnd):
+            continue
+        try:
+            cls = win32gui.GetClassName(hwnd)
+        except Exception:
+            continue
+        # 排除托盘图标消息窗等隐藏辅助窗口（Qt51514WxTrayIconMessageWindowClass 尺寸也很大）
+        if "QWindowIcon" not in cls and cls != "WeChatMainWndForPC":
+            continue
+        if _wechat_ready(hwnd):
             out.append(hwnd)
     return out
 
@@ -132,7 +176,7 @@ def _mini_program_windows() -> list[tuple[int, int]]:
     """标题匹配「一念逍遥 / 福利站」的微信小程序窗口 (hwnd, pid)。"""
     out = []
     for hwnd, title, pid in _top_windows():
-        if _proc_name(pid) != "wechatappex.exe":
+        if _proc_name(pid) not in _APPLET_PROCS:
             continue
         if not _plausible(hwnd):
             continue
@@ -155,6 +199,8 @@ def _bring_to_front(hwnd: int) -> None:
     try:
         if win32gui.IsIconic(hwnd):
             win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        elif not win32gui.IsWindowVisible(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
         win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0,
                               win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW)
     except Exception:
@@ -431,6 +477,127 @@ def _open_applet(shortcut: str, note) -> None:
         raise StepError(f"未能打开快捷方式或微信小程序链接：{exc}")
 
 
+def _set_clipboard(text: str) -> bool:
+    import win32clipboard
+    import win32con
+    deadline = time.monotonic() + 2.0
+    while True:
+        try:
+            win32clipboard.OpenClipboard()
+        except Exception:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
+            continue
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardText(text, win32con.CF_UNICODETEXT)
+            return True
+        except Exception:
+            return False
+        finally:
+            try:
+                win32clipboard.CloseClipboard()
+            except Exception:
+                pass
+
+
+def _kill_applet_containers(note) -> None:
+    """结束卡住的小程序容器进程；微信再次打开小程序时会自动拉起新的容器。"""
+    try:
+        import psutil
+    except Exception:
+        return
+    pids: list[int] = []
+    for proc in psutil.process_iter(["pid", "name"]):
+        try:
+            if (proc.info.get("name") or "").lower() in _APPLET_PROCS:
+                pids.append(int(proc.info["pid"]))
+                proc.terminate()
+        except Exception:
+            continue
+    if not pids:
+        return
+    deadline = time.monotonic() + 1.5
+    while time.monotonic() < deadline:
+        if not _pids_running(pids):
+            break
+        time.sleep(0.15)
+    for pid in pids:
+        try:
+            proc = psutil.Process(pid)
+            if proc.is_running():
+                proc.kill()
+        except Exception:
+            continue
+    note("已清理卡住的小程序进程")
+
+
+def _pids_running(pids: list[int]) -> bool:
+    try:
+        import psutil
+    except Exception:
+        return False
+    for pid in pids:
+        try:
+            if psutil.Process(pid).is_running():
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _open_applet_via_search(main_hwnd: int, note, control: RunControl | None) -> int:
+    """快捷方式/协议唤起失败时，在微信主窗口搜索小程序并点击搜一搜里的小程序结果。"""
+    import pyautogui
+    suggestion = None
+    rect, items = (0, 0, 0, 0), []
+    for _ in range(2):
+        _bring_to_front(main_hwnd)
+        _sleep(control, 0.5)
+        pyautogui.hotkey("ctrl", "f")
+        _sleep(control, 0.5)
+        pyautogui.hotkey("ctrl", "a")
+        if not _set_clipboard(SEARCH_KEYWORD):
+            raise StepError("写入剪贴板失败，无法在微信中搜索小程序")
+        pyautogui.hotkey("ctrl", "v")
+        _sleep(control, 1.8)
+        rect, items = _snap(main_hwnd)
+        width = rect[2] - rect[0]
+        left_items = [(t, p) for t, p in items if p[0] < width * 0.55]
+        suggestion = _find(left_items, SEARCH_KEYWORD) or _find(left_items, PLATFORM_NAME)
+        if suggestion is not None:
+            break
+    if suggestion is None:
+        raise StepError("未能在微信搜索框中输入小程序名称")
+    note("在微信中搜索「一念逍遥手游福利站」")
+    _click(rect, suggestion, control)
+    _sleep(control, 2.2)
+    target_norm = _norm_text(PLATFORM_NAME)
+    for _ in range(3):
+        rect, items = _snap(main_hwnd)
+        width = rect[2] - rect[0]
+        right_items = [(t, p) for t, p in items if p[0] > width * 0.5]
+        labels = [pt for text, pt in right_items if _norm_text(text).startswith("小程序")]
+        exact = [pt for text, pt in right_items if _norm_text(text) == target_norm]
+        choice = None
+        for pt in exact:
+            if any(0 < lp[1] - pt[1] <= 90 and abs(lp[0] - pt[0]) <= 260 for lp in labels):
+                choice = pt
+                break
+        if choice is None and exact:
+            choice = min(exact, key=lambda p: p[1])
+        if choice is not None:
+            note("点击搜索结果中的小程序")
+            _click(rect, choice, control)
+            mini = _wait_for(_mini_program_window, 12, control, interval=0.6) or 0
+            if mini:
+                return mini
+        else:
+            _sleep(control, 1.5)
+    return 0
+
+
 # ---------------- 流程步骤 ----------------
 def _wechat_ready(hwnd: int) -> bool:
     """登录后的微信主界面窗口明显大于「进入微信」确认窗（442×581）。"""
@@ -438,7 +605,17 @@ def _wechat_ready(hwnd: int) -> bool:
         w, h = _window_size(hwnd)
     except Exception:
         return False
-    return w >= 600 and h >= 600
+    if w >= 600 and h >= 600:
+        return True
+    # 窗口关闭到托盘/最小化时当前尺寸不可靠，按还原后的尺寸判断
+    try:
+        import win32gui
+        if win32gui.IsIconic(hwnd) or not win32gui.IsWindowVisible(hwnd):
+            w, h = _window_normal_size(hwnd)
+            return w >= 600 and h >= 600
+    except Exception:
+        pass
+    return False
 
 
 def _ready_main_window() -> int:
@@ -473,7 +650,7 @@ def _enter_wechat(hwnd: int, note, control: RunControl | None) -> int:
             hwnd = _wait_for(_ready_main_window, 15, control) or _wechat_main_window() or hwnd
             continue
         if _find(items, "扫码登录") or _find(items, "仅传输文件"):
-            raise StepError("微信尚未登录，请先在电脑上登录微信后重试")
+            raise StepError(WECHAT_LOGIN_MSG)
         break
     else:
         raise StepError("未能进入微信")
@@ -606,13 +783,73 @@ def _close_mini_program(note) -> None:
         for pid in pids:
             try:
                 proc = psutil.Process(pid)
-                if (proc.name() or "").lower() == "wechatappex.exe":
+                if (proc.name() or "").lower() in _APPLET_PROCS:
                     proc.terminate()
             except Exception:
                 pass
     except Exception:
         pass
     note("已关闭小程序窗口")
+
+
+def _wechat_initial_state(hwnd: int) -> str:
+    """运行前微信主窗口状态：normal / minimized（任务栏最小化）/ tray（关闭到托盘）。"""
+    try:
+        import win32con
+        import win32gui
+        visible = bool(win32gui.IsWindowVisible(hwnd))
+        iconic = bool(win32gui.IsIconic(hwnd))
+        exstyle = int(win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE))
+        owner = win32gui.GetWindow(hwnd, win32con.GW_OWNER)
+    except Exception:
+        return "normal"
+    if not visible:
+        return "tray"
+    if iconic:
+        # 关闭到托盘时窗口仍处于最小化，但会从任务栏移除（TOOLWINDOW 或挂到辅助窗下）
+        if exstyle & win32con.WS_EX_TOOLWINDOW or owner:
+            return "tray"
+        return "minimized"
+    return "normal"
+
+
+def _restore_wechat_tray(note) -> None:
+    """把微信恢复为关闭到托盘的状态：还原窗口后像点×一样发送关闭消息。"""
+    import win32con
+    import win32gui
+    hwnd = _wechat_main_window()
+    if not hwnd:
+        return
+    try:
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        elif not win32gui.IsWindowVisible(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+        time.sleep(0.4)
+        hwnd = _wechat_main_window() or hwnd
+        win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+        time.sleep(1.0)
+    except Exception:
+        return
+    if _wechat_processes():
+        note("已将微信恢复为托盘状态")
+    else:
+        note("已关闭微信")
+
+
+def _restore_wechat_minimized(note) -> None:
+    """把微信恢复为任务栏最小化状态。"""
+    import win32con
+    import win32gui
+    hwnd = _wechat_main_window()
+    if not hwnd:
+        return
+    try:
+        if not win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
+        note("已将微信恢复为任务栏最小化")
+    except Exception:
+        pass
 
 
 def _close_wechat(note) -> None:
@@ -662,7 +899,7 @@ def run(
 
     on_task(key) 在每日签到确认完成（含今天已签到）时回调，key 见 WELFARE_TASK_TITLES。
     control 用于暂停 / 继续 / 停止；停止时抛出 AutomationStopped 并返回「已手动停止」。
-    结束后关闭小程序窗口；微信若是本次自动化启动的则一并关闭，还原初始状态。
+    结束后关闭小程序窗口，并把微信还原为运行前的状态（关闭 / 任务栏最小化 / 托盘）。
     """
     lines: list[str] = []
 
@@ -682,7 +919,7 @@ def run(
 
     ok = False
     outcome = "执行失败"
-    started_wechat = False
+    restore_state = "closed"
     try:
         if control is not None:
             control.checkpoint()
@@ -694,11 +931,12 @@ def run(
                 _launch_wechat(exe)
             except OSError as exc:
                 raise StepError(f"微信启动失败：{exc}")
-            started_wechat = True
+            restore_state = "closed"
             main_hwnd = _wait_for(_wechat_main_window, 25, control) or 0
             if not main_hwnd:
                 raise StepError("未能打开微信窗口，请确认微信可正常启动")
         elif not main_hwnd:
+            restore_state = "unknown"
             note("正在唤起微信窗口…")
             try:
                 _launch_wechat(exe)
@@ -708,6 +946,7 @@ def run(
             if not main_hwnd:
                 raise StepError("未能打开微信窗口，请确认微信可正常启动")
         else:
+            restore_state = _wechat_initial_state(main_hwnd)
             note("微信已在运行")
         main_hwnd = _enter_wechat(main_hwnd, note, control)
 
@@ -716,11 +955,15 @@ def run(
             note("小程序窗口已在，直接切换")
         else:
             _open_applet(shortcut, note)
-            mini_hwnd = _wait_for(_mini_program_window, 15, control, interval=0.6) or 0
+            mini_hwnd = _wait_for(_mini_program_window, 12, control, interval=0.6) or 0
             if not mini_hwnd:
-                note("小程序窗口未出现，重试打开…")
+                note("小程序窗口未出现，清理卡住的小程序进程后重试…")
+                _kill_applet_containers(note)
                 _open_applet(shortcut, note)
                 mini_hwnd = _wait_for(_mini_program_window, 15, control, interval=0.6) or 0
+            if not mini_hwnd:
+                note("快捷方式未能拉起小程序，改为在微信中搜索打开…")
+                mini_hwnd = _open_applet_via_search(main_hwnd, note, control) or 0
             if not mini_hwnd:
                 raise StepError("未能打开「一念逍遥手游福利站」小程序，请检查快捷方式或微信登录状态")
             note("已打开小程序「一念逍遥手游福利站」")
@@ -738,8 +981,12 @@ def run(
         outcome = f"执行异常：{exc}"
     finally:
         _close_mini_program(note)
-        if started_wechat:
+        if restore_state == "closed":
             _close_wechat(note)
+        elif restore_state == "tray":
+            _restore_wechat_tray(note)
+        elif restore_state == "minimized":
+            _restore_wechat_minimized(note)
         else:
             note("微信为运行前已打开，保持原状")
     note(outcome)
