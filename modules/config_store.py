@@ -2,9 +2,17 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
-CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.json"
+
+def _app_root() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[1]
+
+
+CONFIG_PATH = _app_root() / "config.json"
 
 
 def read_config() -> dict:

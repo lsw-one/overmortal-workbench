@@ -183,7 +183,7 @@ class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication
         self.scene.setFormat(QSurfaceFormat.defaultFormat())
         self.scene.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.window = GlassWindow(
-            title="游戏日常",
+            title="Aether",
             theme=self.mode,
             backdrop="none",  # DWM 系统 backdrop 对 Qt 自绘客户区无效，窗口亚克力由 apply_acrylic 提供
             overlay_title_bar=True,
@@ -994,12 +994,7 @@ def main() -> int:
         QTimer.singleShot(600, app.start_tour)
     if shot:
         def grab() -> None:
-            from PIL import ImageGrab
-
-            dpr = float(app.window.screen().devicePixelRatio() or 1.0)
-            g = app.window.frameGeometry()
-            x0, y0 = round(g.x() * dpr), round(g.y() * dpr)
-            img = ImageGrab.grab(bbox=(x0, y0, x0 + round(g.width() * dpr), y0 + round(g.height() * dpr)))
+            img = app.scene.grabFramebuffer()
             img.save(shot)
             print("saved", shot)
             app.quit()

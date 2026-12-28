@@ -1,10 +1,12 @@
-# Aether · 一念逍遥游戏日常工作台
+# overmortal-workbench · 一念逍遥游戏日常工作台
 
 ![Python Version](https://img.shields.io/badge/python-3.10+-blue.svg)
 ![PySide6](https://img.shields.io/badge/PySide6-6.x-green.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows-lightgrey.svg)
 
 基于 PySide6 + liquid-glass-pyqt6 打造的液态玻璃风格桌面小工具，把「一念逍遥」相关的日常福利与托管集中到一个窗口里管理。所有数据只保存在本机 `config.json`，不会上传。
+
+![Aether 界面预览](assets/screenshot.png)
 
 当前版本：**v1.0**（一级菜单「Aether」旁显示）。
 
@@ -244,7 +246,9 @@ assets/              应用图标
 
 ## 打包与发布（维护者）
 
-- 发布包只需包含源码与资源文件：`proto2.py`、`run.bat`、`ui/`、`modules/`、`assets/`、`README.md` 等；打包产物走 GitHub Releases，不提交到仓库。
+- 源码发布：只需包含 `proto2.py`、`run.bat`、`ui/`、`modules/`、`assets/`、`README.md` 等；仓库 `.gitignore` 已排除本机配置与打包产物。
+- 打包成 exe：在 conda 环境（已装 PyInstaller）运行 `pyinstaller Aether.spec --noconfirm`，产物为 `dist/Aether/`（含 `Aether.exe` 与 `_internal/`，整个目录压缩分发即可）。`build/`、`dist/` 不提交仓库，打包产物走 GitHub Releases。
+- 打包不会包含本机 `config.json`、`debug/`、`screenshots/`、`_glass_shaders/`；冻结版运行时把 `config.json` 与 `_glass_shaders/` 生成在 exe 同级目录，首次运行按默认配置启动。
 - 运行时会在程序目录自动生成 `_glass_shaders/`（补丁着色器），无需纳入版本库。
-- `config.json` 存有使用者的雷霆账号密码与本机模拟器路径，**发布前务必确认没有把本机的 `config.json` 打进分发包**（仓库 `.gitignore` 已排除）。首次运行会自动生成新的空白配置。
-- 换电脑迁移时：把程序目录拷过去后重新配置账号密码，并重新手动打开模拟器点「获取当前设备」（管理器路径与 ADB 端口和本机有关）。
+- `config.json` 存有使用者的雷霆账号密码与本机模拟器路径，**发布前务必确认没有把本机的 `config.json` 打进分发包**。
+- 换电脑迁移时：把程序目录（或解压后的 `dist/Aether`）拷过去后重新配置账号密码，并重新手动打开模拟器点「获取当前设备」（管理器路径与 ADB 端口和本机有关）。

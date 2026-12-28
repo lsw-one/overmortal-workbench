@@ -20,6 +20,7 @@ from __future__ import annotations
 import ctypes
 import dataclasses
 import math
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, Qt
@@ -30,7 +31,14 @@ from liquid_glass.scene import GlassScene
 
 from . import theme as T
 
-_ROOT = Path(__file__).resolve().parent.parent  # Daily 根目录（_glass_shaders 与 proto2.py 同级）
+
+def _app_root() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+_ROOT = _app_root()  # 程序目录（_glass_shaders 与 proto2.py / exe 同级）
 
 
 def _install_translucent_shaders() -> None:

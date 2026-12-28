@@ -12,3 +12,7 @@ _glass_shaders/
 # 开发调试产物
 debug/
 screenshots/
+
+# PyInstaller 打包产物
+build/
+dist/

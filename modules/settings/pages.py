@@ -1,8 +1,8 @@
 """设置模块页面组装：用户配置 / 外观（含二级侧栏）。"""
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtCore import QRectF, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter
 
 from liquid_glass import GlassSlider, painter as P
 
@@ -139,6 +139,35 @@ class SettingsMixin:
             font_size=12.5,
         ))
         self._tour_mark("settings_get_device", get_device_rect)
+
+        info_y = mumu_y + mumu_h + 12.0
+        info_h = 166.0
+        repo_url = "https://github.com/lsw-one/overmortal-workbench"
+
+        def info_content(p: QPainter, inner: QRectF) -> None:
+            center = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+            P.text(p, "关于", QRectF(inner.x(), inner.y() + 4, inner.width(), 22), 17, col["text"],
+                   weight=QFont.Weight.DemiBold, align=center)
+            P.text(p, "作者：lsw-one", QRectF(inner.x(), inner.y() + 34, inner.width(), 18), 12.5,
+                   col["text"], weight=QFont.Weight.Medium, align=center)
+            P.text(p, f"地址：{repo_url}", QRectF(inner.x(), inner.y() + 54, inner.width(), 18),
+                   12.5, col["accent"], weight=QFont.Weight.Medium, align=center)
+            P.text(p, "声明：本软件仅供学习交流与个人护肝使用，严禁商业盈利。",
+                   QRectF(inner.x(), inner.y() + 80, inner.width(), 16), 11.5, col["muted"], align=center)
+            P.text(p, "使用本软件产生的一切后果由使用者自行承担。",
+                   QRectF(inner.x(), inner.y() + 99, inner.width(), 16), 11.5, col["muted"], align=center)
+
+        controls.append(SoftCard(QRectF(cx, info_y, cw, info_h), radius=26, content=info_content,
+                                 tint=tint, tint_amount=tint_amount))
+        controls.append(SoftButton(
+            QRectF(cx + cw - 22 - 112, info_y + 18, 112, 34),
+            "打开 GitHub",
+            tint=QColor("#ffffff"),
+            tint_amount=0.05,
+            text_color=col["text"],
+            on_clicked=lambda: QDesktopServices.openUrl(QUrl(repo_url)),
+            font_size=12.0,
+        ))
 
         return None
 

@@ -563,13 +563,19 @@ class SoftInput(_SoftGlassMixin, GlassInput):
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(QPointF(cx, cy), w, h)
-        pr = local.width() * 0.14
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(color)
-        p.drawEllipse(QPointF(cx, cy), pr, pr)
-        if not self._reveal:
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(pen)
-            p.drawLine(QPointF(cx - w * 0.85, cy + h * 1.5), QPointF(cx + w * 0.85, cy - h * 1.5))
+        if self._reveal:
+            p.drawEllipse(QPointF(cx, cy), w, h)
+            pr = local.width() * 0.14
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(color)
+            p.drawEllipse(QPointF(cx, cy), pr, pr)
+        else:
+            # 闭眼：下垂弧线 + 三根睫毛
+            path = QPainterPath(QPointF(cx - w, cy - h * 0.25))
+            path.quadTo(cx, cy + h * 1.75, cx + w, cy - h * 0.25)
+            p.drawPath(path)
+            for u in (-1.0, 0.0, 1.0):
+                lx = cx + w * 0.5 * u
+                ly = cy + h * (0.75 - 0.25 * u * u)
+                p.drawLine(QPointF(lx, ly), QPointF(lx + w * 0.14 * u, ly + h * 0.6))
         p.restore()
