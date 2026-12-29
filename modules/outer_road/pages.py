@@ -203,7 +203,7 @@ class OuterRoadMixin:
                 self._outer_status = str(lines[-1]) if lines else ("运行结束" if ok else "运行失败")
                 self._outer_timer.stop()
                 dirty = True
-        if dirty:
+        if dirty and self.current_module == "outer_road" and self.outer_page == "run":
             self._rebuild()
 
     def _prune_outer_logs(self, now: datetime | None = None) -> None:

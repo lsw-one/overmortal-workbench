@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import re
+import struct
 import subprocess
 import threading
 import time
@@ -17,6 +18,7 @@ import numpy as np
 from PIL import Image
 
 from . import adb as adb_ops
+from .ocr import run_ocr
 from modules.settings import simulators
 
 
@@ -180,7 +182,7 @@ class DeviceUI:
         self.control = control
         self.serial = adb_ops.adb_serial(self.device)
         self.width, self.height = self._screen_size()
-        self._ocr = None
+        self._last_frame_bytes: bytes | None = None
 
     # ---------- 暂停 / 停止 ----------
     def checkpoint(self) -> None:
@@ -238,15 +240,44 @@ class DeviceUI:
         self.sleep(wait)
 
     # ---------- 截图与 OCR ----------
+    @staticmethod
+    def _decode_raw_screencap(data: bytes) -> Image.Image | None:
+        """解析 `screencap`（无 -p）的原始 RGBA 帧；格式不符返回 None 由调用方回退 PNG。"""
+        if len(data) < 12:
+            return None
+        w, h, fmt = struct.unpack_from("<III", data, 0)
+        if fmt != 1 or not (0 < w <= 10000 and 0 < h <= 10000):
+            return None
+        size = w * h * 4
+        offset = len(data) - size
+        if offset < 12 or offset > 16:
+            return None
+        try:
+            return Image.frombuffer("RGBA", (w, h), memoryview(data)[offset:], "raw", "RGBA", 0, 1).convert("RGB")
+        except (ValueError, OSError):
+            return None
+
     def screenshot(self) -> Image.Image | None:
+        """截取当前画面（RGB）。记录原始帧字节供静态帧短路比较；优先原始格式省去 PNG 解码。"""
+        self._last_frame_bytes = None
+        code, out, _err = _run_command(
+            [self.adb, "-s", self.serial, "exec-out", "screencap"], 20.0, self.control
+        )
+        if code == 0 and out:
+            img = self._decode_raw_screencap(out)
+            if img is not None:
+                self._last_frame_bytes = out
+                return img
         code, out, _err = _run_command(
             [self.adb, "-s", self.serial, "exec-out", "screencap", "-p"], 20.0, self.control
         )
         if code == 0 and out:
             try:
-                return Image.open(io.BytesIO(out)).convert("RGB")
+                img = Image.open(io.BytesIO(out)).convert("RGB")
             except (OSError, ValueError):
-                pass
+                return None
+            self._last_frame_bytes = out
+            return img
         return None
 
     def ocr_locate(self, key: str) -> tuple[int, int] | None:
@@ -255,10 +286,7 @@ class DeviceUI:
         if img is None:
             return None
         try:
-            if self._ocr is None:
-                from rapidocr_onnxruntime import RapidOCR
-                self._ocr = RapidOCR()
-            result, _ = self._ocr(np.asarray(img)[:, :, ::-1])
+            result = run_ocr(np.asarray(img)[:, :, ::-1])
         except Exception:  # noqa: BLE001 - OCR 不可用时视为没找到
             return None
         self.checkpoint()

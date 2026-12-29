@@ -8,7 +8,7 @@
 
 ![Aether 界面预览](assets/screenshot.png)
 
-当前版本：**v1.5**（一级菜单「Aether」旁显示）。
+当前版本：**v1.6**（一级菜单「Aether」旁显示）。
 
 ---
 
@@ -54,7 +54,7 @@
 pip install PySide6 liquid-glass-pyqt6==0.7.0 numpy Pillow opencv-python rapidocr-onnxruntime
 ```
 
-其中 `opencv-python` 与 `rapidocr-onnxruntime` 仅自动化功能使用；`liquid-glass-pyqt6` 需为 `0.7.0`；打包另需 `pyinstaller`。
+其中 `opencv-python` 与 `rapidocr-onnxruntime` 仅自动化功能使用；`liquid-glass-pyqt6` 需为 `0.7.0`；打包另需 `pyinstaller`。若安装了 `onnxruntime-directml`（需先卸载 `onnxruntime`），OCR 会优先用 GPU（DirectML）推理，不可用时自动回退 CPU，识别结果一致。
 
 - 修改代码或更新文件后，需要关闭旧窗口并重新启动才会生效。
 

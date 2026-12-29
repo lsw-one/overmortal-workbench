@@ -19,6 +19,7 @@ from typing import Callable
 import numpy as np
 from PIL import ImageGrab
 
+from .ocr import run_ocr
 from .ui import AutomationStopped, RunControl
 
 PLATFORM_NAME = "一念逍遥手游福利站"
@@ -37,7 +38,6 @@ SIGN_COMPANION_TITLES = ("每周签到",)
 
 _EXE_NAMES = ("weixin.exe", "wechat.exe")
 _APPLET_PROCS = ("wechatappex.exe", "weixinappex.exe")
-_OCR_ENGINE = None
 
 
 class StepError(RuntimeError):
@@ -393,17 +393,9 @@ def find_shortcut() -> str:
 
 
 # ---------------- 截图 / OCR / 点击 ----------------
-def _ocr_engine():
-    global _OCR_ENGINE
-    if _OCR_ENGINE is None:
-        from rapidocr_onnxruntime import RapidOCR
-        _OCR_ENGINE = RapidOCR()
-    return _OCR_ENGINE
-
-
 def _ocr_items(img) -> list[tuple[str, tuple[int, int]]]:
     try:
-        result, _ = _ocr_engine()(np.asarray(img)[:, :, ::-1])
+        result = run_ocr(np.asarray(img)[:, :, ::-1])
     except Exception:
         return []
     items: list[tuple[str, tuple[int, int]]] = []

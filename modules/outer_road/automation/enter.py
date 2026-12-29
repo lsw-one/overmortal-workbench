@@ -35,9 +35,15 @@ def grab_bgr(ui: DeviceUI):
 
 def _wait_challenge(ui: DeviceUI, matcher: TemplateMatcher, timeout: float = 15.0) -> bool:
     deadline = ui.now() + timeout
+    last_idle_key = None
     while True:
-        if at_challenge_main(grab_bgr(ui), matcher):
-            return True
+        ui.checkpoint()
+        img = ui.screenshot()
+        key = ui._last_frame_bytes
+        if img is not None and (key is None or key != last_idle_key):
+            if at_challenge_main(to_bgr(img), matcher):
+                return True
+            last_idle_key = key
         if ui.now() >= deadline:
             return False
         ui.sleep(0.5)
@@ -51,11 +57,19 @@ def to_challenge_main(ui: DeviceUI, matcher: TemplateMatcher, account: str, pass
     xc._recover_to_game(ui, account, password, note)
 
     deadline = ui.now() + 45.0
+    last_idle_key = None
     while ui.now() < deadline:
+        ui.checkpoint()
         img = ui.screenshot()
+        key = ui._last_frame_bytes
         if img is None:
+            last_idle_key = None
             ui.sleep(0.4)
             continue
+        if key is not None and key == last_idle_key:
+            ui.sleep(0.8)
+            continue
+        last_idle_key = None
         if at_challenge_main(to_bgr(img), matcher):
             note("已进入域外古路挑战主界面")
             return
@@ -96,5 +110,6 @@ def to_challenge_main(ui: DeviceUI, matcher: TemplateMatcher, account: str, pass
                 note("滑动后未识别到「虚天之门」，重试")
             continue
 
+        last_idle_key = key
         ui.sleep(0.8)
     raise xc.StepError("未能进入域外古路挑战主界面")

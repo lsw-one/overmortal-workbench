@@ -102,7 +102,7 @@ from modules.welfare.storage import logical_today
 INITIAL_W, INITIAL_H = 1440, 720
 MIN_WINDOW_H = 200.0
 ICON_PATH = Path(__file__).resolve().parent / "assets" / "icon.ico"
-APP_VERSION = "1.5"
+APP_VERSION = "1.6"
 
 
 class Proto(WelfareMixin, SettingsMixin, OuterRoadMixin, TourMixin, QApplication):

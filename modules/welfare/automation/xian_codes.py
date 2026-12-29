@@ -19,6 +19,7 @@ import numpy as np
 from PIL import Image
 
 from . import adb as adb_ops
+from .ocr import run_ocr
 from .ui import AutomationStopped, DeviceError, DeviceUI, RunControl, _run_command
 
 PACKAGE = adb_ops.APP_PACKAGES["一念逍遥"]
@@ -133,10 +134,7 @@ def _ocr_items(
         img = img.crop((x1, y1, x2, y2))
         offset = (x1, y1)
     try:
-        if ui._ocr is None:
-            from rapidocr_onnxruntime import RapidOCR
-            ui._ocr = RapidOCR()
-        result, _ = ui._ocr(np.asarray(img)[:, :, ::-1])
+        result = run_ocr(np.asarray(img)[:, :, ::-1])
     except Exception:  # noqa: BLE001 - OCR 不可用时视为没识别到文字
         return []
     ui.checkpoint()
@@ -175,10 +173,24 @@ def _find(items, target: str) -> tuple[int, int] | None:
 
 
 def _wait_screen(ui: DeviceUI, predicate, timeout: float = 15.0, interval: float = 0.5):
-    """轮询截图 OCR 直到 predicate(items) 为真，超时返回 None。"""
+    """轮询截图 OCR 直到 predicate(items) 为真，超时返回 None。
+
+    截屏字节与上一轮完全一致时画面未变，复用上一轮 OCR 结果，不再重复识别。
+    """
     deadline = ui.now() + timeout
+    last_key = None
+    last_items: list = []
     while True:
-        items = _ocr_items(ui)
+        ui.checkpoint()
+        img = ui.screenshot()
+        key = ui._last_frame_bytes
+        if img is None:
+            items: list = []
+        elif key is not None and key == last_key:
+            items = last_items
+        else:
+            items = _ocr_items(ui, img=img)
+            last_key, last_items = key, items
         if predicate(items):
             return items
         if ui.now() >= deadline:
@@ -283,8 +295,19 @@ def _do_login(ui: DeviceUI, account: str, password: str, note) -> None:
     ui.tap(login_pt[0], login_pt[1], wait=1.5)
 
     deadline = ui.now() + 30.0
+    last_key = None
+    last_items: list = []
     while ui.now() < deadline:
-        items = _ocr_items(ui)
+        ui.checkpoint()
+        img = ui.screenshot()
+        key = ui._last_frame_bytes
+        if img is None:
+            items: list = []
+        elif key is not None and key == last_key:
+            items = last_items
+        else:
+            items = _ocr_items(ui, img=img)
+            last_key, last_items = key, items
         if _is_server_select(items) or _is_main(items):
             note("雷霆账号登录成功")
             return
@@ -317,8 +340,19 @@ def _enter_game(ui: DeviceUI, note) -> None:
 
     deadline = ui.now() + 120.0
     retries = 0
+    last_key = None
+    last_items: list = []
     while ui.now() < deadline:
-        items = _ocr_items(ui)
+        ui.checkpoint()
+        img = ui.screenshot()
+        key = ui._last_frame_bytes
+        if img is None:
+            items: list = []
+        elif key is not None and key == last_key:
+            items = last_items
+        else:
+            items = _ocr_items(ui, img=img)
+            last_key, last_items = key, items
         if _in_game_items(items):
             note("已进入游戏主界面")
             return
@@ -336,6 +370,7 @@ def _enter_game(ui: DeviceUI, note) -> None:
             if _is_server_select(items):
                 again = _find(items, "踏入仙途") or _pt(ui, *ENTER_GAME_BUTTON)
                 ui.tap(again[0], again[1], wait=2.0)
+            last_key, last_items = None, []
             continue
         if _is_login_popup(items) or _is_account_login(items):
             raise StepError("登录状态已失效，请检查雷霆账号登录")
@@ -347,8 +382,19 @@ def _recover_to_game(ui: DeviceUI, account: str, password: str, note) -> None:
     """启动后把界面带到游戏主界面：未登录先账密登录，再点击踏入仙途。"""
     deadline = ui.now() + 150.0
     login_tries = 0
+    last_key = None
+    last_items: list = []
     while ui.now() < deadline:
-        items = _ocr_items(ui)
+        ui.checkpoint()
+        img = ui.screenshot()
+        key = ui._last_frame_bytes
+        if img is None:
+            items: list = []
+        elif key is not None and key == last_key:
+            items = last_items
+        else:
+            items = _ocr_items(ui, img=img)
+            last_key, last_items = key, items
         if _in_game_items(items):
             note("已进入游戏主界面")
             return
@@ -357,6 +403,7 @@ def _recover_to_game(ui: DeviceUI, account: str, password: str, note) -> None:
             if login_tries > 2:
                 raise StepError("多次登录失败，请检查账号密码或稍后重试")
             _do_login(ui, account, password, note)
+            last_key, last_items = None, []
             continue
         if _is_server_select(items):
             _enter_game(ui, note)

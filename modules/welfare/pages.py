@@ -642,7 +642,7 @@ class WelfareMixin:
                 self._codes_notice_timer.start(4000)
                 self._save_codes()
                 dirty = True
-        if dirty:
+        if dirty and self.current_module == "welfare" and self.current_page == "codes":
             self._rebuild()
 
     def _note_task_done(self, platform: dict, task: dict, mode: str = "手动") -> None:
@@ -853,7 +853,8 @@ class WelfareMixin:
                 self._auto_timer.stop()
                 self._save_welfare()
                 dirty = True
-        if dirty:
+        if (dirty and self.current_module == "welfare"
+                and self.current_page in ("dashboard", "history", "automation")):
             self._rebuild()
 
     def _apply_automation_task(self, platform_key: str, key: str) -> bool:

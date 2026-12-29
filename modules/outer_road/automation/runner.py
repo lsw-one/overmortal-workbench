@@ -64,6 +64,8 @@ class OuterRoadRunner:
         self._last_click_pos = (0, 0)
         self._last_click_time = -10.0
         self._status = ""
+        self._grab_key: bytes | None = None
+        self._idle_key: bytes | None = None
 
     # ---------------- 基础：状态 / 截图 / 点击 / 匹配 ----------------
     def status(self, text: str) -> None:
@@ -73,6 +75,7 @@ class OuterRoadRunner:
 
     def grab(self):
         img = self.ui.screenshot()
+        self._grab_key = getattr(self.ui, "_last_frame_bytes", None)
         if img is None:
             return None
         return to_bgr(img)
@@ -110,12 +113,18 @@ class OuterRoadRunner:
         self.note(f"等待 [{action_name}] 出现（最多 {wait_time:g} 秒）")
         start_t = self.ui.now()
         found = False
+        last_idle_key = None
         while self.ui.now() - start_t < wait_time:
             self.ui.checkpoint()
             screen = self.grab()
+            key = self._grab_key
+            if screen is not None and key is not None and key == last_idle_key:
+                self.ui.sleep(0.3)
+                continue
             if screen is not None and self.match(screen, text_img, conf=0.7)[0]:
                 found = True
                 break
+            last_idle_key = key if screen is not None else None
             self.ui.sleep(0.3)
         if found:
             self.note(f"发现 [{action_name}]，点击坐标关闭")
@@ -151,12 +160,19 @@ class OuterRoadRunner:
     # ---------------- 场景处理 ----------------
     def fast_track_main_ui(self, timeout: float = 4.0) -> str:
         start_t = self.ui.now()
+        last_idle_key = None
         while self.ui.now() - start_t < timeout:
             self.ui.checkpoint()
             scr = self.grab()
             if scr is None:
+                last_idle_key = None
                 self.ui.sleep(0.05)
                 continue
+            key = self._grab_key
+            if key is not None and key == last_idle_key:
+                self.ui.sleep(0.05)
+                continue
+            last_idle_key = None
             if self.match(scr, "icon_daily_no_prompt.png")[0]:
                 return "popup"
             if (self.match(scr, "btn_claim.png")[0] or self.match(scr, "icon_no_reward.png")[0]
@@ -175,6 +191,7 @@ class OuterRoadRunner:
                     if chk is None or not self.safe(chk, "btn_challenge.png", min_conf=0.85, min_bright=25)[0]:
                         break
                 return "challenge"
+            last_idle_key = key
             self.ui.sleep(0.05)
         return "timeout"
 
@@ -457,33 +474,34 @@ class OuterRoadRunner:
         return True
 
     # ---------------- 看门狗：卡住 3 分钟后抢救 1 分钟 ----------------
-    def rescue_step(self, screen) -> None:
+    def rescue_step(self, screen) -> bool:
+        """执行一步抢救；返回 True 表示做了操作（点击/处理弹窗）。"""
         if screen is None:
-            return
+            return False
         curr_h, curr_w = screen.shape[:2]
         if self.match(screen, "icon_daily_no_prompt.png")[0]:
             self.note("【抢救】发现日常弹窗，强制处理")
             self.handle_daily_popup(screen, curr_w, curr_h)
-            return
+            return True
         if self.match(screen, "icon_no_reward.png")[0]:
             self.note("【抢救】发现无奖励弹窗，强制关闭")
             self.wait_and_close_popup("icon_no_reward.png", 1.0, int(804 * (curr_w / BASE_W)),
                                       int(1980 * (curr_h / BASE_H)), action_name="无奖励")
-            return
+            return True
         if self.match(screen, "btn_claim.png")[0] or self.match(screen, "text_congrats.png")[0]:
             self.note("【抢救】发现领奖/恭喜获得特征，强制关闭")
             self.wait_and_close_popup("text_congrats.png", 1.0, int(805 * (curr_w / BASE_W)),
                                       int(1870 * (curr_h / BASE_H)), action_name="恭喜获得")
-            return
+            return True
         if self.match(screen, "btn_fail.png")[0]:
             self.note("【抢救】发现失败界面，点击空白")
             self.click(curr_w // 2, int(curr_h * 0.30))
-            return
+            return True
         if self.match(screen, "btn_win.png")[0] or self.match(screen, "icon_heart.png")[0]:
             self.note("【抢救】发现胜利/选 Buff 特征，盲点中心")
             self.click(int(curr_w * 0.505), int(curr_h * 0.409))
             self.click(int(curr_w * 0.505), int(curr_h * 0.745))
-            return
+            return True
         if (self.match(screen, "text_upgrade_success.png")[0]
                 or self.match(screen, "daobao/popup_lingye.png")[0]
                 or self.match(screen, "daobao/zaohua/zaohua_inside.png")[0]
@@ -492,8 +510,9 @@ class OuterRoadRunner:
                 or self.match(screen, "btn_siming_no_dot.png")[0]):
             self.note("【抢救】确认在道宝/司命界面，点击返回")
             self.find_and_click(screen, "btn_back.png")
-            return
+            return True
         self.note("【抢救】未识别到任何已知特征，等待画面变化…")
+        return False
 
     def _at_challenge_main_safe(self, screen) -> bool:
         return bool(
@@ -526,22 +545,33 @@ class OuterRoadRunner:
         rescue_start = self.ui.now()
         rescued = False
         restarted = False
+        last_idle_key = None
         while self.ui.now() - rescue_start < RESCUE_TIMEOUT:
             self.ui.checkpoint()
             screen = self.grab()
-            if screen is not None and self._at_challenge_main_safe(screen):
+            key = self._grab_key
+            static_idle = screen is not None and key is not None and key == last_idle_key
+            if not static_idle and screen is not None and self._at_challenge_main_safe(screen):
                 self.note("已确认回到挑战主界面，抢救结束")
                 rescued = True
                 break
             if not restarted and self.ui.now() - rescue_start >= RESCUE_RESTART_AFTER:
                 restarted = True
+                last_idle_key = None
                 self.note("【抢救】常规抢救无进展，尝试关闭并重新打开一念逍遥…")
                 if self._restart_game():
                     self.note("【抢救】已重新进入挑战主界面，抢救结束")
                     rescued = True
                     break
                 continue
-            self.rescue_step(screen)
+            if static_idle:
+                self.ui.sleep(2.0)
+                continue
+            acted = self.rescue_step(screen)
+            if screen is not None and key is not None and not acted:
+                last_idle_key = key
+            else:
+                last_idle_key = None
             self.ui.sleep(2.0)
         if rescued:
             self.last_action_time = self.ui.now()
@@ -571,13 +601,21 @@ class OuterRoadRunner:
         while True:
             self.ui.checkpoint()
             if self.ui.now() - self.last_action_time > STUCK_TIMEOUT:
+                self._idle_key = None
                 self.rescue()
                 continue
             screen = self.grab()
             if screen is None:
+                self._idle_key = None
                 self.status("ADB未响应")
                 self.ui.sleep(2)
                 continue
+            key = self._grab_key
+            if key is not None and key == self._idle_key:
+                # 与上一轮未命中任何特征的静止帧完全一致：匹配结果必然相同，直接跳过匹配
+                self.ui.sleep(0.1)
+                continue
+            self._idle_key = None
             curr_h, curr_w = screen.shape[:2]
 
             if self.match(screen, "icon_daily_no_prompt.png")[0]:
@@ -696,6 +734,7 @@ class OuterRoadRunner:
                 continue
 
             self.status("自动挑战中…" if self.is_auto_challenging else "等待画面刷新…")
+            self._idle_key = key
             self.ui.sleep(0.1)
 
 
