@@ -20,8 +20,8 @@ TOUR_STEPS = (
     {
         "key": "simulator",
         "title": "准备模拟器",
-        "body": "在模拟器里安装「一念逍遥」和「雷霆游戏会员」，并把分辨率设为 1600×2560 竖屏（DPI 保持默认）；"
-                "设为 2560×1600 并打开「随应用自动旋转」也可以。",
+        "body": "在模拟器里安装「一念逍遥」和「雷霆游戏会员」，并把分辨率设为 1600×2560 竖屏（DPI 保持默认），"
+                "或者设为 2560×1600 并打开「随应用自动旋转」。",
         "target": "settings_simulator",
         "nav": ("settings_page", "profile"),
     },
@@ -87,7 +87,7 @@ TOUR_STEPS = (
     {
         "key": "finish",
         "title": "引导完成",
-        "body": "之后可随时点击左侧栏底部的「使用说明」重新查看引导，或阅读程序目录里的《README.md》了解全部细节。",
+        "body": "之后可随时点击左侧栏底部的「使用说明」重新查看引导。",
         "target": "tour_entry",
         "nav": ("welfare_page", "dashboard"),
         "next_label": "完成",

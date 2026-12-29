@@ -50,11 +50,11 @@ def save_theme(theme: str) -> None:
     write_config(data)
 
 
-MATERIAL_DEFAULT = "acrylic"
+MATERIAL_DEFAULT = "liquid"
 
 
 def load_material() -> str:
-    """上次选择的材质质感（liquid / frosted / acrylic），缺省为亚克力。"""
+    """上次选择的材质质感（liquid / frosted / acrylic），缺省为液态玻璃。"""
     ui = read_config().get("ui")
     material = ui.get("material") if isinstance(ui, dict) else None
     return material if material in ("liquid", "frosted", "acrylic") else MATERIAL_DEFAULT

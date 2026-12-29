@@ -1,8 +1,8 @@
 """一念逍遥手游福利站（微信小程序）桌面自动化。
 
 流程：打开微信 → 进入微信 → 打开桌面快捷方式（或微信链接）拉起小程序（未响应时清理小程序
-容器重试，仍不行则在微信里搜索打开）→ 窗口置顶 → 福利 → 立即签到 → 一键领取
-（处理「开启提醒」覆盖层）→ 全部关闭。
+容器重试，仍不行则在微信里搜索打开）→ 窗口置顶 → 福利 → 立即签到 → 一键领取 →
+点页内返回箭头回小程序主页并重新进入福利页 → 逐个礼包确认「已领取」（未领取时重试一次）→ 全部关闭。
 界面定位用窗口截图 + RapidOCR，点击用 pyautogui，均为本机桌面操作，不注入微信进程。
 自动化需要电脑已安装并登录微信。
 """
@@ -32,9 +32,19 @@ SEARCH_KEYWORD = "一念逍遥手游福利站小程序"
 # 自动化任务 key → 福利模块「今日福利」里的任务标题
 WELFARE_TASK_TITLES = {
     "sign": "每日签到",
+    "weekly_first": "每周首签礼包",
+    "week3": "周签到 3 日礼包",
+    "week5": "周签到 5 日礼包",
 }
-# 每周第一次每日签到完成后，小程序里「每周签到」会同步完成，今日福利里一并标记
-SIGN_COMPANION_TITLES = ("每周签到",)
+# 任务 key → 签到福利页礼包行名称（OCR 文本）
+GIFT_ROW_LABELS = {
+    "sign": "每日签到礼包",
+    "weekly_first": "每周首签礼包",
+    "week3": "周签到3日礼包",
+    "week5": "周签到5日礼包",
+}
+# 累计签到天数达到后才可领取的礼包：key → 所需天数
+_WEEK_DAY_TASKS = {"week3": 3, "week5": 5}
 
 _EXE_NAMES = ("weixin.exe", "wechat.exe")
 _APPLET_PROCS = ("wechatappex.exe", "weixinappex.exe")
@@ -667,89 +677,207 @@ def _wait_page(hwnd: int, markers, timeout: float, control: RunControl | None):
         _sleep(control, 0.8)
 
 
-def _dismiss_remind_overlay(hwnd: int, note, control: RunControl | None) -> None:
-    """「一键领取」后可能弹出「开启提醒」覆盖层：点「立即开启」关闭它回到签到福利页。"""
-    for _ in range(3):
+def _on_sign_page(items) -> bool:
+    return any(_find(items, m) is not None for m in ("签到福利", "立即签到", "已签到"))
+
+
+def _on_mini_home(items) -> bool:
+    if _find(items, "福利", bottom=True) is None:
+        return False
+    return any(_find(items, m) is not None for m in ("百宝箱", "微社区", "宗门查询"))
+
+
+def _back_arrow_point(rect) -> tuple[int, int]:
+    """小程序页内左上角返回箭头（无文字，按窗口比例定位）。"""
+    w, h = rect[2] - rect[0], rect[3] - rect[1]
+    return int(round(w * 0.068)), int(round(h * 0.052))
+
+
+def _back_to_home(hwnd: int, control: RunControl | None):
+    """点页内返回箭头回小程序主页（「开启提醒」覆盖层也会随之关闭）。"""
+    rect, items = _snap(hwnd)
+    for _ in range(4):
+        if _on_mini_home(items):
+            return rect, items
+        _click(rect, _back_arrow_point(rect), control)
+        _sleep(control, 1.2)
         rect, items = _snap(hwnd)
-        if _find(items, "开启提醒") is None and _find(items, "立即开启") is None:
-            return
-        btn = _find(items, "立即开启")
+    if _on_mini_home(items):
+        return rect, items
+    raise StepError("未能返回小程序主页")
+
+
+def _enter_welfare_page(hwnd: int, note, control: RunControl | None):
+    """确保停留在签到福利页：不在主页先返回主页，再点底部「福利」进入。"""
+    rect, items = _snap(hwnd)
+    if _on_sign_page(items):
+        return rect, items
+    rect, items = _back_to_home(hwnd, control)
+    for _ in range(3):
+        btn = _find(items, "福利", bottom=True)
         if btn is not None:
-            note("关闭「开启提醒」覆盖层")
+            note("进入福利页")
             _click(rect, btn, control)
-            _sleep(control, 1.0)
+            _sleep(control, 1.5)
+            rect, items = _snap(hwnd)
+            if _on_sign_page(items):
+                return rect, items
             continue
-        cancel = _find(items, "不允许") or _find(items, "取消")
-        if cancel is None:
-            return
-        _click(rect, cancel, control)
-        _sleep(control, 1.0)
+        rect, items = _snap(hwnd)
+    raise StepError("未能进入签到福利页")
 
 
-def _run_welfare_page(hwnd: int, note, task_done, control: RunControl | None) -> None:
+def _row_point(items, label: str) -> tuple[int, int] | None:
+    target = _norm_text(label)
+    exact = [pt for text, pt in items if _norm_text(text) == target]
+    if exact:
+        return exact[0]
+    return _find(items, label)
+
+
+def _row_gift_status(items, label: str) -> tuple[str | None, tuple[int, int] | None]:
+    """礼包行右侧同一行的状态：返回 ('已领取' / '领取' / None, 状态文字中心点)。"""
+    point = _row_point(items, label)
+    if point is None:
+        return None, None
+    lx, ly = point
+    best = None
+    best_key = None
+    for text, pt in items:
+        t = _norm_text(text)
+        if t in ("已领取", "已领完"):
+            status = "已领取"
+        elif t == "领取":
+            status = "领取"
+        else:
+            continue
+        if pt[0] <= lx + 20 or abs(pt[1] - ly) > 42:
+            continue
+        key = (abs(pt[1] - ly), pt[0])
+        if best_key is None or key < best_key:
+            best_key, best = key, (status, pt)
+    return best if best is not None else (None, None)
+
+
+def _signed_days(items) -> int | None:
+    """本周已累计签到天数（本周已签到 N 天）。"""
+    for text, _pt in items:
+        m = re.search(r"本周已签到\s*(\d+)\s*天", text)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _check_gifts(items, pending):
+    done: list[tuple[str, str]] = []
+    left: list[tuple[str, str]] = []
+    for key, title in pending:
+        status, _pt = _row_gift_status(items, GIFT_ROW_LABELS[key])
+        if status == "已领取":
+            done.append((key, title))
+        else:
+            left.append((key, title))
+    return done, left
+
+
+def _do_daily_sign(hwnd: int, rect, items, note, control: RunControl | None):
+    sign_btn = _find(items, "立即签到")
+    if sign_btn is None or _find(items, "已签到") is not None:
+        note("今日已签到，无需重复签到")
+        return rect, items
+    note("点击「立即签到」")
+    _click(rect, sign_btn, control)
+    _sleep(control, 1.5)
+    rect, items = _snap(hwnd)
+    if _find(items, "已签到") is None and _find(items, "签到成功") is None:
+        sign_btn = _find(items, "立即签到")
+        if sign_btn is not None:
+            _click(rect, sign_btn, control)
+            _sleep(control, 1.5)
+            rect, items = _snap(hwnd)
+    if _find(items, "已签到") is None and _find(items, "签到成功") is None:
+        raise StepError("每日签到未成功")
+    note("每日签到成功")
+    return rect, items
+
+
+def _claim_and_reenter(hwnd: int, rect, items, note, control: RunControl | None):
+    """点「一键领取」→ 点页内返回箭头回主页 → 重新进入福利页并返回最新截图 OCR。"""
+    claim = _find(items, "一键领取")
+    if claim is None:
+        rect, items = _snap(hwnd)
+        claim = _find(items, "一键领取")
+    if claim is not None:
+        note("点击「一键领取」")
+        _click(rect, claim, control)
+        _sleep(control, 4.5)
+    _back_to_home(hwnd, control)
+    return _enter_welfare_page(hwnd, note, control)
+
+
+def _run_welfare_page(hwnd: int, note, task_done, control: RunControl | None,
+                      skip: set[str] | None = None, on_week_days=None) -> list[str]:
+    """执行签到、领取并逐项确认礼包「已领取」。返回重试后仍未完成的任务标题列表。"""
+    skip = set(skip or ())
+    pending = [(key, title) for key, title in WELFARE_TASK_TITLES.items() if key not in skip]
     markers = ("福利", "立即签到", "已签到", "签到福利")
     rect, items = _wait_page(hwnd, markers, 20, control)
     if not any(_find(items, m) is not None for m in markers):
         raise StepError("小程序页面加载超时")
 
-    on_sign_page = (
-        _find(items, "签到福利") is not None
-        or _find(items, "立即签到") is not None
-        or _find(items, "已签到") is not None
-    )
-    if not on_sign_page:
-        reached = False
-        for _ in range(3):
-            btn = _find(items, "福利", bottom=True)
-            if btn is None:
-                rect, items = _snap(hwnd)
-                btn = _find(items, "福利", bottom=True)
-            if btn is None:
-                break
-            note("进入福利页")
-            _click(rect, btn, control)
-            _sleep(control, 1.5)
-            rect, items = _wait_page(hwnd, ("立即签到", "已签到"), 10, control)
-            if _find(items, "立即签到") is not None or _find(items, "已签到") is not None:
-                reached = True
-                break
-            # 点击可能未生效（窗口刚切到前台）：重新截图后重试
-            rect, items = _snap(hwnd)
-        if not reached:
-            raise StepError("未能进入签到福利页")
+    def report_days(snapshot) -> None:
+        if on_week_days is not None:
+            value = _signed_days(snapshot)
+            if value is not None:
+                on_week_days(value)
 
-    sign_btn = _find(items, "立即签到")
-    done_btn = _find(items, "已签到")
-    if sign_btn is not None and done_btn is None:
-        note("点击「立即签到」")
-        _click(rect, sign_btn, control)
-        _sleep(control, 1.5)
-        rect, items = _snap(hwnd)
-        if _find(items, "已签到") is None and _find(items, "签到成功") is None:
-            sign_btn = _find(items, "立即签到")
-            if sign_btn is not None:
-                _click(rect, sign_btn, control)
-                _sleep(control, 1.5)
-                rect, items = _snap(hwnd)
-        if _find(items, "已签到") is None and _find(items, "签到成功") is None:
-            raise StepError("每日签到未成功")
-        note("每日签到成功")
-    else:
-        note("今日已签到，无需重复签到")
-    task_done("sign")
+    rect, items = _enter_welfare_page(hwnd, note, control)
+    report_days(items)
+    rect, items = _do_daily_sign(hwnd, rect, items, note, control)
+    report_days(items)
+    if not pending:
+        return []
 
-    claim = _find(items, "一键领取")
-    if claim is None:
-        rect, items = _snap(hwnd)
-        claim = _find(items, "一键领取")
-    if claim is None:
-        note("未找到「一键领取」按钮，跳过一键领取")
-        return
-    note("点击「一键领取」")
-    _click(rect, claim, control)
-    _sleep(control, 1.5)
-    _dismiss_remind_overlay(hwnd, note, control)
-    note("一键领取完成")
+    done, left = _check_gifts(items, pending)
+    for key, title in done:
+        note(f"{title}：已领取")
+        task_done(key)
+    if not left:
+        return []
+
+    note("返回小程序主页并重新进入福利页，确认礼包领取状态")
+    rect, items = _claim_and_reenter(hwnd, rect, items, note, control)
+    report_days(items)
+    done, left = _check_gifts(items, left)
+    for key, title in done:
+        note(f"{title}：已领取")
+        task_done(key)
+    if not left:
+        return []
+
+    note("礼包仍未「已领取」，再次点击「一键领取」重试")
+    rect, items = _claim_and_reenter(hwnd, rect, items, note, control)
+    report_days(items)
+    done, left = _check_gifts(items, left)
+    for key, title in done:
+        note(f"{title}：已领取")
+        task_done(key)
+    if not left:
+        return []
+
+    days = _signed_days(items)
+    failed: list[str] = []
+    for key, title in left:
+        need = _WEEK_DAY_TASKS.get(key)
+        if need is not None and (days is None or days < need):
+            if days is None:
+                note(f"{title}：尚未达到累计签到天数，暂不能领取，跳过该任务")
+            else:
+                note(f"{title}：本周已签到 {days} 天，未满 {need} 天，暂不能领取，跳过该任务")
+            continue
+        note(f"{title}：仍未变为「已领取」，停止该任务")
+        failed.append(title)
+    return failed
 
 
 def _close_mini_program(note) -> None:
@@ -886,13 +1014,15 @@ def run(
     *,
     on_log: Callable[[str], None] | None = None,
     on_task: Callable[[str], None] | None = None,
+    on_week_days: Callable[[int], None] | None = None,
     control: RunControl | None = None,
     skip_tasks: set[str] | None = None,
 ) -> tuple[bool, list[str]]:
     """执行一遍一念逍遥手游福利站的小程序任务。返回 (是否成功, 日志行)。
 
-    on_task(key) 在每日签到确认完成（含今天已签到）时回调，key 见 WELFARE_TASK_TITLES。
-    skip_tasks 中的任务 key 已在当前周期完成记录中，直接跳过不再打开微信。
+    on_task(key) 在礼包确认「已领取」时回调，key 见 WELFARE_TASK_TITLES。
+    on_week_days(days) 在读到「本周已签到 N 天」时回调。
+    skip_tasks 中的任务 key 已在当前周期完成记录中，不再验证与执行。
     control 用于暂停 / 继续 / 停止；停止时抛出 AutomationStopped 并返回「已手动停止」。
     结束后关闭小程序窗口，并把微信还原为运行前的状态（关闭 / 任务栏最小化 / 托盘）。
     """
@@ -909,7 +1039,7 @@ def run(
 
     skip = set(skip_tasks or ())
     if all(key in skip for key in WELFARE_TASK_TITLES):
-        note("一念逍遥手游福利站：今日任务已有完成记录，跳过")
+        note("一念逍遥手游福利站：今日及本周任务已有完成记录，跳过")
         return True, lines
 
     exe = find_wechat_exe()
@@ -970,9 +1100,13 @@ def run(
         _ensure_on_screen(mini_hwnd)
         _bring_to_front(mini_hwnd)
         _sleep(control, 0.8)
-        _run_welfare_page(mini_hwnd, note, task_done, control)
-        outcome = "一念逍遥手游福利站：福利站任务已完成"
-        ok = True
+        failed = _run_welfare_page(mini_hwnd, note, task_done, control, skip, on_week_days)
+        if failed:
+            outcome = f"一念逍遥手游福利站：未完成任务：{'、'.join(failed)}"
+            ok = False
+        else:
+            outcome = "一念逍遥手游福利站：福利站任务已完成"
+            ok = True
     except AutomationStopped:
         outcome = "已手动停止"
     except StepError as exc:

@@ -57,7 +57,7 @@ def run(
 ) -> tuple[bool, list[str]]:
     """执行一遍雷霆游戏会员每日任务。返回 (是否全部成功, 日志行)。
 
-    on_task(key) 在某个任务确认完成（含今天已签到/已领取）时回调，key 见 WELFARE_TASK_TITLES。
+    on_task(key) 在任务确认「已领取」时回调，key 见 WELFARE_TASK_TITLES。
     skip_tasks 中的任务 key 已在当前周期完成记录中，跳过不再执行。
     control 用于暂停 / 继续 / 停止；停止时抛出 AutomationStopped 并返回「已手动停止」。
     首页未登录时用 account/password 自动账密登录；已登录则不需要账号密码。
@@ -98,15 +98,50 @@ def run(
         else:
             _do_monthly_sign(ui, note, lambda: task_done("sign"))
         _open_welfare(ui, note)
+        pending: list[tuple[str, str]] = []
         for title, key in ((TASK_LIKE, "like"), (TASK_BROWSE, "browse"), (TASK_SHARE, "share")):
             if key in skip:
                 period = "本周" if key == "share" else "今日"
                 note(f"{title}：{period}已有完成记录，跳过")
                 continue
-            _handle_task(ui, title, note, lambda k=key: task_done(k))
-        _claim_all(ui, note)
-        outcome = "雷霆游戏会员：每日任务已完成"
-        ok = True
+            pending.append((title, key))
+        need_claim = False
+        for title, key in pending:
+            state, btn = _prepare_task(ui, title)
+            if state == "已领取":
+                note(f"{title}：已领取，等待领取确认")
+                continue
+            if state == "领取":
+                note(f"{title}：已完成待领取，交给一键领取")
+                need_claim = True
+                continue
+            try:
+                _do_task_action(ui, title, btn, note)
+            except StepError as exc:
+                note(f"{title}：执行失败：{exc}")
+                try:
+                    _back_to(ui, lambda ns: _has(ns, desc="会员中心"), "会员中心")
+                except StepError:
+                    raise StepError(f"未能返回会员中心（{exc}）")
+            else:
+                need_claim = True
+        if need_claim:
+            _claim_all(ui, note)
+        failed: list[str] = []
+        for title, key in pending:
+            state = _verify_or_retry(ui, title, note)
+            if state == "已领取":
+                note(f"{title}：已领取")
+                task_done(key)
+            else:
+                note(f"{title}：仍未「已领取」（当前状态：{state}），停止该任务")
+                failed.append(title)
+        if failed:
+            outcome = f"雷霆游戏会员：未完成任务：{'、'.join(failed)}"
+            ok = False
+        else:
+            outcome = "雷霆游戏会员：每日任务已完成"
+            ok = True
     except AutomationStopped:
         outcome = "已手动停止"
     except StepError as exc:
@@ -583,87 +618,241 @@ def _task_row(nodes: list[UiNode], title: str) -> tuple[str, UiNode] | None:
 
 def _prepare_task(ui: DeviceUI, title: str) -> tuple[str, UiNode]:
     """滚动并展开会员中心，直到任务行可见；返回 (状态, 右侧按钮节点)。"""
-    for _ in range(8):
+    for attempt in range(10):
         nodes = ui.dump()
         row = _task_row(nodes, title)
         if row is not None:
             return row
-        expands = [n for n in nodes if n.desc == "展开" and n.clickable and n.rect[1] < ui.height]
-        if expands:
-            ui.tap_node(max(expands, key=lambda n: n.center[1]), wait=1.2)
-            continue
-        ui.scroll_up(wait=0.8)
+        if attempt < 2:
+            expands = [n for n in nodes if n.desc == "展开" and n.clickable and n.rect[1] < ui.height]
+            if expands:
+                ui.tap_node(max(expands, key=lambda n: n.center[1]), wait=1.2)
+                continue
+        if attempt < 6:
+            ui.scroll_up(wait=0.8)
+        else:
+            ui.scroll_down(wait=0.8)
     raise StepError(f"会员中心未找到任务「{title}」")
 
 
-def _handle_task(ui: DeviceUI, title: str, note, on_done: Callable[[], None]) -> None:
-    state, btn = _prepare_task(ui, title)
-    if state == "已领取":
-        note(f"{title}：已领取，跳过")
-        on_done()
-        return
-    if state == "领取":
-        note(f"{title}：已完成待领取，交给一键领取")
-        on_done()
-        return
+def _do_task_action(ui: DeviceUI, title: str, btn: UiNode, note) -> None:
+    """点任务右侧「去完成」，进入帖子信息流执行对应操作后返回会员中心。"""
     ui.tap_node(btn, wait=1.5)
     if ui.wait_nodes(lambda ns: _has(ns, clickable=True, desc="全部"), timeout=12.0) is None:
         raise StepError(f"点击「{title}」的去完成未进入帖子列表")
     ui.sleep(1.0)  # 等帖子列表首屏加载
     if title == TASK_LIKE:
-        _like_first_post(ui, note)
+        _like_new_post(ui, note)
     elif title == TASK_BROWSE:
         _browse_posts(ui, note, count=3)
     elif title == TASK_SHARE:
         _share_posts(ui, note, count=10)
-    on_done()
     _back_to(ui, lambda ns: _has(ns, desc="会员中心"), "会员中心")
 
 
-def _find_like_button(nodes: list[UiNode]) -> UiNode | None:
-    """帖子操作栏最右侧的数字图标是点赞（左：分享、中：评论）。"""
-    nums = [
-        n for n in filter_nodes(nodes, clickable=True, cls="ImageView")
-        if n.desc.strip().isdigit()
-    ]
-    if not nums:
-        return None
-    return max(nums, key=lambda n: n.center[0])
+def _verify_or_retry(ui: DeviceUI, title: str, note) -> str:
+    """复检任务是否「已领取」；未领取时重试一次，返回重试后的状态。"""
+    state, btn = _prepare_task(ui, title)
+    if state == "已领取":
+        return state
+    if state == "领取":
+        note(f"{title}：尚未领取，重试一键领取")
+        _claim_all(ui, note)
+    elif state == "去完成":
+        note(f"{title}：尚未完成，重试一次")
+        try:
+            _do_task_action(ui, title, btn, note)
+        except StepError as exc:
+            note(f"{title}：重试失败：{exc}")
+            try:
+                _back_to(ui, lambda ns: _has(ns, desc="会员中心"), "会员中心")
+            except StepError:
+                return state
+        else:
+            _claim_all(ui, note)
+    state, _btn = _prepare_task(ui, title)
+    return state
 
 
-def _is_like_active(img: Image.Image, rect: tuple[int, int, int, int]) -> bool:
-    """已赞的点赞图标是紫色实心，未赞是灰色描边（截图采样紫色像素比例判断）。"""
-    x1, y1, x2, y2 = rect
-    region = np.asarray(img.crop((x1, y1, x2, y2)), dtype=int)
-    if region.size == 0:
+_SORT_LABELS = ("综合", "最新发布", "最新回复")
+_FLOAT_BUTTON_LABELS = ("刷新", "发布")
+
+
+def _sort_control(nodes: list[UiNode]) -> UiNode | None:
+    for n in nodes:
+        if n.clickable and not n.cls.endswith("Button") and n.label.strip() in _SORT_LABELS:
+            return n
+    return None
+
+
+def _select_latest_sort(ui: DeviceUI, note) -> bool:
+    """把帖子信息流排序切到「最新发布」，最新发布的帖子极大概率还没点过赞。"""
+    ctrl = _sort_control(ui.dump())
+    if ctrl is None:
+        note("每日点赞：未找到排序按钮，按当前信息流查找未点赞帖子")
         return False
+    if ctrl.label.strip() == "最新发布":
+        note("每日点赞：按「最新发布」排序")
+        return True
+    ui.tap_node(ctrl, wait=1.0)
+    menu = ui.wait_nodes(
+        lambda ns: _has(ns, clickable=True, desc="最新发布") or _has(ns, clickable=True, text="最新发布"),
+        timeout=5.0,
+    )
+    item = (
+        _first(menu, clickable=True, desc="最新发布") or _first(menu, clickable=True, text="最新发布")
+    ) if menu else None
+    if item is None:
+        note("每日点赞：排序菜单未出现「最新发布」，按当前信息流查找未点赞帖子")
+        return False
+    ui.tap_node(item, wait=1.5)
+    ctrl = _sort_control(ui.dump())
+    if ctrl is not None and ctrl.label.strip() == "最新发布":
+        note("每日点赞：已切换到「最新发布」")
+        return True
+    note("每日点赞：切换「最新发布」未生效，按当前信息流查找未点赞帖子")
+    return False
+
+
+def _overlap_ratio(a: tuple, b: tuple) -> float:
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    if ix2 <= ix1 or iy2 <= iy1:
+        return 0.0
+    return ((ix2 - ix1) * (iy2 - iy1)) / max(1, (a[2] - a[0]) * (a[3] - a[1]))
+
+
+def _like_button(ui: DeviceUI, card: UiNode, nodes: list[UiNode]) -> UiNode | None:
+    """帖子操作栏最右侧的图标是点赞（左起：分享、评论、点赞）。"""
+    icons = _action_icons(ui, card, nodes)
+    if not icons:
+        return None
+    btn = icons[-1]
+    label = btn.desc.strip()
+    if label.isdigit() or label in ("赞", "点赞"):
+        return btn
+    return None
+
+
+def _like_style(img: Image.Image, rect: tuple[int, int, int, int], nodes: list[UiNode]) -> str:
+    """点赞按钮样式：liked（紫色实心拇指）/ unliked（灰色描边拇指）/ unknown（被遮挡或无法判断）。"""
+    for n in nodes:
+        if n.label.strip() in _FLOAT_BUTTON_LABELS and _overlap_ratio(rect, n.rect) > 0.15:
+            return "unknown"  # 右下角浮动按钮盖在点赞按钮上时，点击会落到浮动按钮上
+    x1, y1, x2, y2 = rect
+    w, h = x2 - x1, y2 - y1
+    if w <= 0 or h <= 0:
+        return "unknown"
+    cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+    region = np.asarray(
+        img.crop((int(x1 + w * 0.12), int(cy - h * 0.30), int(x2 - w * 0.04), int(cy + h * 0.30))),
+        dtype=int,
+    )
+    if region.size == 0:
+        return "unknown"
     r, g, b = region[..., 0], region[..., 1], region[..., 2]
-    purple = (b > r + 25) & (b > g + 40) & (b > 120)
-    return float(purple.mean()) > 0.02
+    purple = float(((b > r + 25) & (b > g + 40) & (b > 120)).mean())
+    if purple > 0.06:
+        return "liked"
+    grey = float(((np.abs(r - g) <= 18) & (np.abs(g - b) <= 18) & (r >= 110) & (r <= 205)).mean())
+    white = float(((r >= 225) & (g >= 225) & (b >= 225)).mean())
+    if purple < 0.01 and grey >= 0.025 and white >= 0.55:
+        return "unliked"
+    return "unknown"
 
 
-def _like_first_post(ui: DeviceUI, note) -> None:
-    like_btn = _find_like_button(ui.dump())
-    if like_btn is None:
-        raise StepError("帖子列表未找到点赞按钮")
-    img = ui.screenshot()
-    if img is not None and _is_like_active(img, like_btn.rect):
-        note("每日点赞：第一篇帖子已点过赞，跳过")
-        return
-    before = like_btn.desc.strip()
-    ui.tap_node(like_btn, wait=1.2)
+def _small_scroll(ui: DeviceUI) -> None:
+    """小幅上滑，让被浮动按钮或广告挡住的点赞按钮移开遮挡区域。"""
+    ui.swipe(ui.width // 2, int(ui.height * 0.62), ui.width // 2, int(ui.height * 0.62) - 300, 350, wait=1.0)
+
+
+def _ensure_feed(ui: DeviceUI) -> None:
+    for _ in range(3):
+        if _has(ui.dump(), clickable=True, desc="全部"):
+            return
+        _tap_back_arrow(ui, wait=1.2)
+    if not _has(ui.dump(), clickable=True, desc="全部"):
+        raise StepError("未能回到帖子列表")
+
+
+def _tap_like_and_verify(ui: DeviceUI, key: str, btn: UiNode, note) -> bool:
+    before = btn.desc.strip()
+    ui.tap_node(btn, wait=1.2)
     deadline = ui.now() + 8.0
     while ui.now() < deadline:
-        cur = _find_like_button(ui.dump())
+        nodes = ui.dump()
+        card = _card_by_key(nodes, key)
+        cur = _like_button(ui, card, nodes) if card is not None else None
         if cur is not None and cur.desc.strip() != before:
             note(f"每日点赞：已点赞一篇帖子（{before} → {cur.desc.strip()}）")
-            return
-        img = ui.screenshot()
-        if img is not None and _is_like_active(img, like_btn.rect):
-            note("每日点赞：已点赞一篇帖子")
-            return
+            return True
+        if card is not None and cur is not None:
+            img = ui.screenshot()
+            if img is not None and _like_style(img, cur.rect, nodes) == "liked":
+                note("每日点赞：已点赞一篇帖子")
+                return True
         ui.sleep(0.5)
-    raise StepError("点击点赞后未检测到点赞状态变化")
+    return False
+
+
+def _like_new_post(ui: DeviceUI, note) -> None:
+    """在「最新发布」信息流里找一篇未点赞的帖子点赞，并确认点赞状态变化。
+
+    已点过赞的帖子只跳过、不算完成；点赞按钮被浮动按钮/广告遮挡时小幅下滑后重新识别。
+    """
+    _select_latest_sort(ui, note)
+    ui.wait_nodes(lambda ns: bool(_post_cards(ui, ns)), timeout=6.0)
+    skipped: set[str] = set()
+    occluded: dict[str, int] = {}
+    scrolls = 0
+    while scrolls <= 10:
+        nodes = ui.dump()
+        cards = sorted(_post_cards(ui, nodes), key=lambda n: n.rect[1])
+        acted = False
+        for card in cards:
+            key = card.desc[:40]
+            if key in skipped:
+                continue
+            btn = _like_button(ui, card, nodes)
+            if btn is None:
+                continue
+            cy = btn.center[1]
+            if cy < ui.height * 0.14 or cy > ui.height * 0.92:
+                continue  # 点赞按钮不在可见区域内
+            img = ui.screenshot()
+            if img is None:
+                raise StepError("无法获取屏幕截图以识别点赞按钮状态")
+            style = _like_style(img, btn.rect, nodes)
+            if style == "liked":
+                skipped.add(key)
+                continue
+            if style == "unknown":
+                tries = occluded.get(key, 0) + 1
+                occluded[key] = tries
+                if tries > 3:
+                    skipped.add(key)
+                    note("每日点赞：该帖点赞按钮被遮挡，跳过")
+                    continue
+                _small_scroll(ui)
+                acted = True
+                break
+            if _tap_like_and_verify(ui, key, btn, note):
+                return
+            skipped.add(key)
+            _ensure_feed(ui)
+            acted = True
+            break
+        if acted:
+            continue
+        sig = tuple((c.desc[:40], c.rect) for c in cards)
+        if scrolls >= 10:
+            break
+        ui.scroll_up(wait=1.0)
+        scrolls += 1
+        after = sorted(_post_cards(ui, ui.dump()), key=lambda n: n.rect[1])
+        if tuple((c.desc[:40], c.rect) for c in after) == sig:
+            break  # 已滑到底
+    raise StepError("未找到可点赞的帖子")
 
 
 def _is_post_detail(nodes: list[UiNode]) -> bool:
@@ -760,12 +949,19 @@ def _card_by_key(nodes: list[UiNode], key: str) -> UiNode | None:
     )
 
 
+_ACTION_TEXTS = ("分享", "评论", "赞", "点赞")
+
+
+def _is_action_label(label: str) -> bool:
+    return label.isdigit() or label in _ACTION_TEXTS
+
+
 def _action_icons(ui: DeviceUI, card: UiNode, nodes: list[UiNode]) -> list[UiNode]:
-    """卡片操作栏里的数字图标（分享 / 评论 / 点赞，位置和顺序不固定），按 x 从左到右。"""
+    """卡片操作栏里的图标（分享 / 评论 / 点赞，位置和顺序不固定），按 x 从左到右。"""
     bar_top = card.rect[1] + card.height // 2
     icons = [
         n for n in filter_nodes(nodes, clickable=True, cls="ImageView")
-        if n.desc.strip().isdigit()
+        if _is_action_label(n.desc.strip())
         and bar_top <= n.center[1] <= card.rect[3]
         and n.height < card.height // 2
     ]
@@ -917,15 +1113,17 @@ def _claim_all(ui: DeviceUI, note) -> None:
         return
     ui.tap_node(confirm, wait=1.5)
     nodes = ui.wait_nodes(
-        lambda ns: _has(ns, contains="成功领取") or _has(ns, clickable=True, text="关闭"),
-        timeout=10.0,
+        lambda ns: _has(ns, contains="成功领取") or _has(ns, contains="发放至")
+        or _has(ns, clickable=True, text="关闭") or _has(ns, clickable=True, desc="关闭"),
+        timeout=6.0,
     )
     if nodes is None:
-        raise StepError("确认领取后未出现领取结果")
-    text = next((n.label for n in nodes if "成功领取" in n.label), "")
+        note("确认领取后未出现领取结果，继续检查领取状态")
+        return
+    text = next((n.label for n in nodes if "成功领取" in n.label or "发放至" in n.label), "")
     if text:
         note("一键领取：" + " ".join(text.split("\n"))[:80])
-    close = _first(nodes, clickable=True, text="关闭") or _first(nodes, clickable=True, desc="关闭")
+    close = _first(nodes, clickable=True, desc="关闭") or _first(nodes, clickable=True, text="关闭")
     if close is not None:
         ui.tap_node(close, wait=1.0)
 

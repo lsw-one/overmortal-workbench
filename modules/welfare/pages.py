@@ -70,18 +70,36 @@ from .storage import (
     task_key,
 )
 
-# 今日福利页竖向节奏：标题卡 + 两张平台卡在 1440×720 初始窗口内完整显示
-_DASH_GAP = 10.0
-_DASH_HEAD_H = 40.0
-_DASH_ROW_H = 46.0
-_DASH_PAD = 38.0
-_DASH_HERO_H = 104.0
+# 今日福利页竖向节奏：标题卡 + 两张 4 任务平台卡在 1440×720 初始窗口内完整显示
+_DASH_GAP = 8.0
+_DASH_HEAD_H = 38.0
+_DASH_ROW_H = 42.0
+_DASH_PAD = 32.0
+_DASH_HERO_H = 90.0
 
 
 def _task_done(task: dict) -> bool:
     if task["kind"] == "binary":
         return bool(task["done"])
     return int(task["value"]) >= int(task["target"])
+
+
+def _task_last_text(task: dict) -> str:
+    """任务行副标题：完成时间按当前日期动态显示「今天 / 昨天 / M/D HH:MM」。"""
+    raw = task.get("done_at")
+    if isinstance(raw, str) and raw:
+        try:
+            dt = datetime.fromisoformat(raw)
+        except ValueError:
+            dt = None
+        if dt is not None:
+            today = date.today()
+            if dt.date() == today:
+                return f"今天 {dt.strftime('%H:%M')}"
+            if dt.date() == today - timedelta(days=1):
+                return f"昨天 {dt.strftime('%H:%M')}"
+            return f"{dt.month}/{dt.day} {dt.strftime('%H:%M')}"
+    return task["last"]
 
 
 def _automation_task_status(platform_key: str, history: list) -> tuple[str, list[str], set[str]]:
@@ -194,6 +212,19 @@ class WelfareMixin:
                             task["value"] = 0
                     last = entry.get("last")
                     task["last"] = last if isinstance(last, str) and last else "尚未完成"
+                    done_at = entry.get("done_at")
+                    if isinstance(done_at, str) and done_at:
+                        try:
+                            datetime.fromisoformat(done_at)
+                        except ValueError:
+                            pass
+                        else:
+                            task["done_at"] = done_at
+                    if "week_days" in task:
+                        try:
+                            task["week_days"] = max(0, int(entry.get("week_days", 0)))
+                        except (TypeError, ValueError):
+                            task["week_days"] = 0
         entries = []
         raw_history = section.get("history")
         if isinstance(raw_history, list):
@@ -214,6 +245,14 @@ class WelfareMixin:
                 except (TypeError, ValueError):
                     continue
         HISTORY_ENTRIES[:] = entries
+        for platform in PLATFORMS:
+            for task in platform["tasks"]:
+                if task.get("done_at") or not _task_done(task):
+                    continue
+                for item in entries:
+                    if item[1] == task["title"] and item[3] == platform["name"]:
+                        task["done_at"] = item[4].isoformat()
+                        break
         self.wechat_shortcut = load_wechat_shortcut()
         self._auto_enabled = load_automation_enabled()
         self._auto_platform = "leiting"
@@ -292,6 +331,10 @@ class WelfareMixin:
                     entry["done"] = bool(task["done"])
                 else:
                     entry["value"] = int(task["value"])
+                if "week_days" in task:
+                    entry["week_days"] = int(task["week_days"])
+                if task.get("done_at"):
+                    entry["done_at"] = task["done_at"]
                 tasks[task_key(platform["name"], task["title"])] = entry
         # 超过 31 天的完成记录自动清理，避免 config.json 无限增长
         HISTORY_ENTRIES[:] = [it for it in HISTORY_ENTRIES if history_kept(it[4])]
@@ -320,6 +363,10 @@ class WelfareMixin:
                 if task["last"] != "尚未完成":
                     task["last"] = "尚未完成"
                     changed = True
+                if "week_days" in task and int(task["week_days"]):
+                    task["week_days"] = 0
+                    changed = True
+                task.pop("done_at", None)
         if changed:
             self._save_welfare()
 
@@ -650,19 +697,7 @@ class WelfareMixin:
         item = (platform["glyph"], task["title"], task["desc"], platform["name"], now, mode)
         HISTORY_ENTRIES.insert(0, item)
         task["last"] = f"今天 {now.strftime('%H:%M')}"
-
-    def _sync_sign_companions(self, platform: dict, task: dict, mode: str = "手动") -> None:
-        """福利站每周第一次每日签到完成后，小程序里「每周签到」同步完成，今日福利一并标记。"""
-        if platform["name"] != wechat_welfare.PLATFORM_NAME or task["title"] != "每日签到":
-            return
-        for other in platform["tasks"]:
-            if other["title"] not in wechat_welfare.SIGN_COMPANION_TITLES or _task_done(other):
-                continue
-            if other["kind"] == "binary":
-                other["done"] = True
-            else:
-                other["value"] = int(other["target"])
-            self._note_task_done(platform, other, mode=mode)
+        task["done_at"] = now.isoformat()
 
     # ---------- 自动执行：后台线程按顺序跑各平台任务，主线程轮询刷新界面与记录 ----------
     def _enabled_platforms(self) -> list[str]:
@@ -776,12 +811,13 @@ class WelfareMixin:
                     emit("log", msg)
                     ok, lines = True, [msg]
                 elif key == "wechat_mini":
-                    # 每周签到随每日签到流程同步；只要本周任务未齐就运行签到流程
                     ok, lines = wechat_welfare.run(
                         getattr(self, "wechat_shortcut", ""),
                         on_log=lambda msg: emit("log", msg),
                         on_task=on_task,
+                        on_week_days=lambda days, k=key: emit("week_days", (k, days)),
                         control=control,
+                        skip_tasks=done_keys,
                     )
                 elif key == "leiting":
                     profile = getattr(self, "profile", None) or {}
@@ -843,6 +879,10 @@ class WelfareMixin:
                 platform_key, key = payload
                 if self._apply_automation_task(str(platform_key), str(key)):
                     dirty = True
+            elif kind == "week_days":
+                platform_key, days = payload
+                if self._apply_week_days(str(platform_key), int(days)):
+                    dirty = True
             elif kind == "done":
                 ok, lines = payload
                 self._auto_running = False
@@ -881,9 +921,23 @@ class WelfareMixin:
                 task["value"] = int(task["target"])
             if not was_done:
                 self._note_task_done(platform, task, mode="自动")
-            self._sync_sign_companions(platform, task, mode="自动")
             return True
         return False
+
+    def _apply_week_days(self, platform_key: str, days: int) -> bool:
+        """同步福利站本周累计签到天数到「周签到 3/5 日礼包」任务。"""
+        if platform_key != "wechat_mini":
+            return False
+        platform = next((p for p in PLATFORMS if p["name"] == wechat_welfare.PLATFORM_NAME), None)
+        if platform is None:
+            return False
+        days = max(0, int(days))
+        changed = False
+        for task in platform["tasks"]:
+            if "week_days" in task and int(task["week_days"]) != days:
+                task["week_days"] = days
+                changed = True
+        return changed
 
     def choose_wechat_shortcut(self) -> None:
         """为「一念逍遥手游福利站」手动选择桌面快捷方式（.lnk），路径保存到本地配置。"""
@@ -918,6 +972,7 @@ class WelfareMixin:
                 else:
                     task["value"] = 0
                 task["last"] = "尚未完成"
+                task.pop("done_at", None)
                 return
 
     def _reset_all_tasks(self) -> None:
@@ -928,6 +983,7 @@ class WelfareMixin:
                 else:
                     task["value"] = 0
                 task["last"] = "尚未完成"
+                task.pop("done_at", None)
 
     def delete_history_item(self, item) -> None:
         for ii, existing in enumerate(HISTORY_ENTRIES):
@@ -1046,9 +1102,9 @@ class WelfareMixin:
         # Hero 卡：全屏唯一 L1 主角大数字（轻字重 + 基线对齐 + 等宽数字 + -2px 光学补偿）
         def hero_content(p: QPainter, inner: QRectF) -> None:
             st = self._stats()
-            base = inner.y() + 56.0
+            base = inner.y() + 45.0
             cap_font = P.font(11.5, QFont.Weight.Medium)
-            _text_at(p, "今日任务", inner.x(), inner.y() + 11.0, cap_font, col["muted"])
+            _text_at(p, "今日任务", inner.x(), inner.y() + 9.0, cap_font, col["muted"])
             done, total = st["day_done"], st["day_total"]
             nx = inner.x() - 2.0
             nw = _text_at(p, str(done), nx, base, _num_font(42, QFont.Weight.Light), col["text"])
@@ -1082,7 +1138,7 @@ class WelfareMixin:
             val_fm, suf_fm = QFontMetricsF(val_font), QFontMetricsF(suf_font)
             for i, (cap, val, suf) in enumerate(cols):
                 rx = inner.right() - (len(cols) - 1 - i) * w
-                _text_at(p, cap, rx, inner.y() + 11.0, cap_font, col["muted"], align_right=True)
+                _text_at(p, cap, rx, inner.y() + 9.0, cap_font, col["muted"], align_right=True)
                 vw = float(val_fm.horizontalAdvance(val))
                 sw = float(suf_fm.horizontalAdvance(suf)) if suf else 0.0
                 gap = 5.0 if suf else 0.0
@@ -1108,30 +1164,33 @@ class WelfareMixin:
                     name_w = max(120.0, min(560.0, inner_w - 42.0 - 150.0))
                     title_w = max(120.0, min(560.0, inner_w - 4.0 - 120.0))
                     bar_w = max(120.0, min(320.0, inner_w - 188.0 - 16.0))
-                    _platform_icon(p, QRectF(gx, gy + 4, 32, 32), platform["glyph"],
+                    _platform_icon(p, QRectF(gx, gy + 3, 32, 32), platform["glyph"],
                                    QColor(accent.red(), accent.green(), accent.blue(), 56), accent, 16, radius=10)
                     P.text(p, platform["name"], QRectF(gx + 42, gy, name_w, _DASH_HEAD_H), 15, col["text"],
                            weight=QFont.Weight.DemiBold, align=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
                     done_n = sum(1 for t in platform["tasks"] if _task_done(t))
                     done_s = f"{done_n} / {len(platform['tasks'])} 已完成"
                     done_font = _num_font(12, QFont.Weight.Medium)
-                    _text_at(p, done_s, inner.right(), gy + 20.0, done_font, col["muted"], align_right=True)
+                    _text_at(p, done_s, inner.right(), gy + 19.0, done_font, col["muted"], align_right=True)
                     for i, task in enumerate(platform["tasks"]):
                         ry = gy + _DASH_HEAD_H + i * _DASH_ROW_H
                         if i:
                             p.setPen(col["divider"])
                             p.drawLine(int(inner.x() + 2), int(ry), int(inner.right() - 2), int(ry))
-                        P.text(p, task["title"], QRectF(inner.x() + 4, ry + 4, title_w, 20), 14, col["text"],
+                        P.text(p, task["title"], QRectF(inner.x() + 4, ry + 2, title_w, 20), 14, col["text"],
                                align=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-                        P.text(p, task["last"], QRectF(inner.x() + 4, ry + 22, title_w, 16),
+                        last_text = _task_last_text(task)
+                        if "week_days" in task and not _task_done(task):
+                            last_text = f"本周已签到 {int(task['week_days'])} 天 · {last_text}"
+                        P.text(p, last_text, QRectF(inner.x() + 4, ry + 19, title_w, 16),
                                11.5, col["muted"], align=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
                         if task["kind"] == "counter":
                             frac = max(0.0, min(1.0, int(task["value"]) / max(int(task["target"]), 1)))
-                            P.draw_track(p, inner.x() + 4, ry + 41, bar_w, 5, inner.x() + 4 + bar_w * frac,
+                            P.draw_track(p, inner.x() + 4, ry + 36, bar_w, 5, inner.x() + 4 + bar_w * frac,
                                          col["track"], accent)
                             val_color = accent if task["value"] >= task["target"] else col["text"]
                             _num_text(p, f"{task['value']} / {task['target']}",
-                                      QRectF(inner.right() - 248, ry + 11, 104, 24), 14, val_color,
+                                      QRectF(inner.right() - 248, ry + 9, 104, 24), 14, val_color,
                                       weight=QFont.Weight.DemiBold)
                 return content
 
@@ -1146,7 +1205,7 @@ class WelfareMixin:
             for i, task in enumerate(tasks):
                 row_y = card_rect.y() + 20 + _DASH_HEAD_H + i * _DASH_ROW_H
                 if task["kind"] == "binary":
-                    btn = SoftButton(QRectF(inner_right - 108, row_y + 6, 108, 34), "完成", font_size=13.5)
+                    btn = SoftButton(QRectF(inner_right - 108, row_y + 4, 108, 34), "完成", font_size=13.5)
 
                     def binary_sync(task=task, btn=btn):
                         done = bool(task["done"])
@@ -1162,7 +1221,6 @@ class WelfareMixin:
                             return  # 已完成不能在这里取消，只能在完成记录里删除
                         task["done"] = True
                         self._note_task_done(platform, task)
-                        self._sync_sign_companions(platform, task)
                         self._sync()
 
                     btn.on_clicked = binary_click
@@ -1170,9 +1228,9 @@ class WelfareMixin:
                     self._syncers.append(binary_sync)
                     controls.append(btn)
                 else:
-                    minus = SoftButton(QRectF(inner_right - 48 - 8 - 34 - 8 - 34, row_y + 6, 34, 34), "−", font_size=15.0)
-                    plus = SoftButton(QRectF(inner_right - 48 - 8 - 34, row_y + 6, 34, 34), "＋", font_size=15.0)
-                    max_btn = SoftButton(QRectF(inner_right - 48, row_y + 6, 48, 34), "最大", font_size=12.0)
+                    minus = SoftButton(QRectF(inner_right - 48 - 8 - 34 - 8 - 34, row_y + 4, 34, 34), "−", font_size=15.0)
+                    plus = SoftButton(QRectF(inner_right - 48 - 8 - 34, row_y + 4, 34, 34), "＋", font_size=15.0)
+                    max_btn = SoftButton(QRectF(inner_right - 48, row_y + 4, 48, 34), "最大", font_size=12.0)
 
                     def make_step(task, platform, delta):
                         def step():

@@ -60,7 +60,7 @@ CARD_TINT = {"light": (QColor("#ffffff"), 0.28), "dark": (QColor("#0f1d33"), 0.4
 
 # 三档材质质感（设置页可切换）：液态玻璃 / 毛玻璃 / 纯亚克力
 MATERIALS = (("liquid", "液态玻璃"), ("frosted", "毛玻璃"), ("acrylic", "亚克力"))
-_MATERIAL = "acrylic"
+_MATERIAL = "liquid"
 GLASS_SLIDERS = (
     ("alpha", "玻璃透明度"),
     ("rim", "边缘高光"),

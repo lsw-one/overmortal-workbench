@@ -96,7 +96,7 @@ class TourOverlay(QWidget):
         self._body = ""
         self._next_label = "下一步"
         self._theme = "dark"
-        self._material = "acrylic"
+        self._material = "liquid"
         self._accent = QColor("#78B0FF")
         self._deep = QColor("#2C5181")
         self._target: QRectF | None = None
@@ -123,7 +123,7 @@ class TourOverlay(QWidget):
         self._body = body
         self._target = QRectF(target) if target is not None else None
         self._theme = "light" if theme == "light" else "dark"
-        self._material = material if material in ("liquid", "frosted", "acrylic") else "acrylic"
+        self._material = material if material in ("liquid", "frosted", "acrylic") else "liquid"
         self._accent = QColor(accent)
         self._deep = QColor(deep)
         self._can_prev = bool(can_prev)
@@ -548,7 +548,7 @@ class TourMixin:
             body=step["body"],
             target=self._tour_targets.get(step.get("target", "")),
             theme=self.mode,
-            material=getattr(self, "material", "acrylic"),
+            material=getattr(self, "material", "liquid"),
             accent=ACCENT[self.mode],
             deep=ACCENT_DEEP[self.mode],
             can_prev=self._tour_step > 0,

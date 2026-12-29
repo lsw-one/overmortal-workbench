@@ -36,8 +36,12 @@ PLATFORMS = [
         "tasks": [
             {"title": "每日签到", "desc": "一念逍遥手游福利站每日签到", "kind": "binary", "done": False,
              "cycle": "day", "sign": True, "last": "尚未完成"},
-            {"title": "每周签到", "desc": "一念逍遥手游福利站每周签到", "kind": "binary", "done": False,
+            {"title": "每周首签礼包", "desc": "一念逍遥手游福利站每周首签礼包", "kind": "binary", "done": False,
              "cycle": "week", "last": "尚未完成"},
+            {"title": "周签到 3 日礼包", "desc": "一念逍遥手游福利站周签到 3 日礼包", "kind": "binary", "done": False,
+             "cycle": "week", "week_days": 0, "last": "尚未完成"},
+            {"title": "周签到 5 日礼包", "desc": "一念逍遥手游福利站周签到 5 日礼包", "kind": "binary", "done": False,
+             "cycle": "week", "week_days": 0, "last": "尚未完成"},
         ],
     },
 ]
