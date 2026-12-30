@@ -106,11 +106,14 @@ def run(
                 continue
             pending.append((title, key))
         need_claim = False
+        to_verify: list[tuple[str, str]] = []
         for title, key in pending:
             state, btn = _prepare_task(ui, title)
             if state == "已领取":
-                note(f"{title}：已领取，等待领取确认")
+                note(f"{title}：已领取")
+                task_done(key)
                 continue
+            to_verify.append((title, key))
             if state == "领取":
                 note(f"{title}：已完成待领取，交给一键领取")
                 need_claim = True
@@ -127,8 +130,9 @@ def run(
                 need_claim = True
         if need_claim:
             _claim_all(ui, note)
+            _restart_app_welfare(ui, note)
         failed: list[str] = []
-        for title, key in pending:
+        for title, key in to_verify:
             state = _verify_or_retry(ui, title, note)
             if state == "已领取":
                 note(f"{title}：已领取")
@@ -596,6 +600,15 @@ def _open_welfare(ui: DeviceUI, note) -> None:
     note("已进入会员中心")
 
 
+def _restart_app_welfare(ui: DeviceUI, note) -> None:
+    """强制结束并重新打开 App 再进会员中心：任务状态刷新可能有延迟，重启后读取最准确。"""
+    note("重启雷霆游戏会员，重新进入会员中心查看最新任务状态")
+    adb_ops.close_app(ui.device, PACKAGE)
+    ui.sleep(1.0)
+    _open_home(ui, note)
+    _open_welfare(ui, note)
+
+
 # ---------------- 4/5. 社区任务 ----------------
 def _task_row(nodes: list[UiNode], title: str) -> tuple[str, UiNode] | None:
     """找任务标题及其右侧同一行的状态（去完成 / 领取 / 已领取）。"""
@@ -658,6 +671,7 @@ def _verify_or_retry(ui: DeviceUI, title: str, note) -> str:
     if state == "领取":
         note(f"{title}：尚未领取，重试一键领取")
         _claim_all(ui, note)
+        _restart_app_welfare(ui, note)
     elif state == "去完成":
         note(f"{title}：尚未完成，重试一次")
         try:
@@ -670,6 +684,7 @@ def _verify_or_retry(ui: DeviceUI, title: str, note) -> str:
                 return state
         else:
             _claim_all(ui, note)
+            _restart_app_welfare(ui, note)
     state, _btn = _prepare_task(ui, title)
     return state
 

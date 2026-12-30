@@ -555,24 +555,30 @@ def _open_applet_via_search(main_hwnd: int, note, control: RunControl | None) ->
     target_norm = _norm_text(PLATFORM_NAME)
     rect, items = (0, 0, 0, 0), []
     searched = False
-    for _ in range(2):
+    for attempt in range(2):
         _bring_to_front(main_hwnd)
         _sleep(control, 0.5)
         pyautogui.hotkey("ctrl", "f")
-        _sleep(control, 0.5)
+        _sleep(control, 0.6)
         pyautogui.hotkey("ctrl", "a")
+        if attempt:
+            pyautogui.press("delete")
+            _sleep(control, 0.3)
         if not _set_clipboard(SEARCH_KEYWORD):
             raise StepError("写入剪贴板失败，无法在微信中搜索小程序")
         pyautogui.hotkey("ctrl", "v")
-        _sleep(control, 0.4)
-        # 粘贴关键词后还需回车才会真正发起搜索，仅输入只会停留在输入状态
-        pyautogui.press("enter")
-        _sleep(control, 1.8)
-        rect, items = _snap(main_hwnd)
-        width = rect[2] - rect[0]
-        right_items = [(t, p) for t, p in items if p[0] > width * 0.5]
-        if any(_norm_text(t) == target_norm for t, _p in right_items):
-            searched = True
+        _sleep(control, 0.9)
+        # 粘贴关键词后还需回车才会真正发起搜索；首次回车有时只确认输入，再确认一次避免空等
+        for _press in range(2):
+            pyautogui.press("enter")
+            _sleep(control, 1.4)
+            rect, items = _snap(main_hwnd)
+            width = rect[2] - rect[0]
+            right_items = [(t, p) for t, p in items if p[0] > width * 0.5]
+            if any(_norm_text(t) == target_norm for t, _p in right_items):
+                searched = True
+                break
+        if searched:
             break
     if not searched:
         raise StepError("未能在微信搜索到小程序「一念逍遥手游福利站」")
@@ -838,46 +844,53 @@ def _run_welfare_page(hwnd: int, note, task_done, control: RunControl | None,
     if not pending:
         return []
 
-    done, left = _check_gifts(items, pending)
-    for key, title in done:
-        note(f"{title}：已领取")
-        task_done(key)
+    def absorb(snapshot, left_items):
+        done, remain = _check_gifts(snapshot, left_items)
+        for key, title in done:
+            note(f"{title}：已领取")
+            task_done(key)
+        return remain
+
+    def day_done(snapshot):
+        return _row_gift_status(snapshot, GIFT_ROW_LABELS["sign"])[0] == "已领取"
+
+    def finish(snapshot, left_items):
+        days = _signed_days(snapshot)
+        failed_titles: list[str] = []
+        for key, title in left_items:
+            need = _WEEK_DAY_TASKS.get(key)
+            if need is not None and (days is None or days < need):
+                if days is None:
+                    note(f"{title}：尚未达到累计签到天数，暂不能领取，跳过该任务")
+                else:
+                    note(f"{title}：本周已签到 {days} 天，未满 {need} 天，暂不能领取，跳过该任务")
+                continue
+            note(f"{title}：仍未变为「已领取」，停止该任务")
+            failed_titles.append(title)
+        return failed_titles
+
+    left = absorb(items, pending)
     if not left:
         return []
+    if day_done(items):
+        note("每日签到礼包已领取，今日任务已完成；直接检查其余任务状态")
+        return finish(items, left)
 
-    note("返回小程序主页并重新进入福利页，确认礼包领取状态")
-    rect, items = _claim_and_reenter(hwnd, rect, items, note, control)
-    report_days(items)
-    done, left = _check_gifts(items, left)
-    for key, title in done:
-        note(f"{title}：已领取")
-        task_done(key)
-    if not left:
-        return []
+    for attempt in range(2):
+        if attempt == 0:
+            note("返回小程序主页并重新进入福利页，确认礼包领取状态")
+        else:
+            note("礼包仍未「已领取」，再次点击「一键领取」重试")
+        rect, items = _claim_and_reenter(hwnd, rect, items, note, control)
+        report_days(items)
+        left = absorb(items, left)
+        if not left:
+            return []
+        if day_done(items):
+            note("每日签到礼包已领取，今日任务已完成；直接检查其余任务状态")
+            return finish(items, left)
 
-    note("礼包仍未「已领取」，再次点击「一键领取」重试")
-    rect, items = _claim_and_reenter(hwnd, rect, items, note, control)
-    report_days(items)
-    done, left = _check_gifts(items, left)
-    for key, title in done:
-        note(f"{title}：已领取")
-        task_done(key)
-    if not left:
-        return []
-
-    days = _signed_days(items)
-    failed: list[str] = []
-    for key, title in left:
-        need = _WEEK_DAY_TASKS.get(key)
-        if need is not None and (days is None or days < need):
-            if days is None:
-                note(f"{title}：尚未达到累计签到天数，暂不能领取，跳过该任务")
-            else:
-                note(f"{title}：本周已签到 {days} 天，未满 {need} 天，暂不能领取，跳过该任务")
-            continue
-        note(f"{title}：仍未变为「已领取」，停止该任务")
-        failed.append(title)
-    return failed
+    return finish(items, left)
 
 
 def _close_mini_program(note) -> None:
@@ -1022,7 +1035,8 @@ def run(
 
     on_task(key) 在礼包确认「已领取」时回调，key 见 WELFARE_TASK_TITLES。
     on_week_days(days) 在读到「本周已签到 N 天」时回调。
-    skip_tasks 中的任务 key 已在当前周期完成记录中，不再验证与执行。
+    skip_tasks 中的任务 key 已在当前周期完成记录中，不再验证与执行；
+    其中「每日签到」已有今日完成记录时，小程序端今天视为全部完成，直接跳过。
     control 用于暂停 / 继续 / 停止；停止时抛出 AutomationStopped 并返回「已手动停止」。
     结束后关闭小程序窗口，并把微信还原为运行前的状态（关闭 / 任务栏最小化 / 托盘）。
     """
@@ -1038,8 +1052,8 @@ def run(
             on_task(key)
 
     skip = set(skip_tasks or ())
-    if all(key in skip for key in WELFARE_TASK_TITLES):
-        note("一念逍遥手游福利站：今日及本周任务已有完成记录，跳过")
+    if "sign" in skip:
+        note("一念逍遥手游福利站：今日每日签到已完成，其余任务无需自动化，跳过")
         return True, lines
 
     exe = find_wechat_exe()
