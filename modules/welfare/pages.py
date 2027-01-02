@@ -1313,39 +1313,43 @@ class WelfareMixin:
             fm = QFontMetricsF(font)
             p.setFont(font)
             p.setPen(fade_pen(color))
-            # 布局宽度不小于初始窗口下的可用宽度，变窄时整块文字左移并被玻璃渐变覆盖
-            layout_w = max(x1 - x0, 210.0)
-            # 超过一行时按「前缀：正文」换行：正文各行对齐到冒号右侧，且最多两行
+            # 布局宽度不小于初始窗口下的可用宽度，变窄时整块文字左移并被玻璃渐变覆盖；
+            # 但每行宽度收在玻璃及渐隐覆盖区右侧，长日志分成最多三行，避免字被玻璃盖住看不全
+            avail_w = max(x1 - (glass_right + fade_w), 140.0)
+            layout_w = min(max(x1 - x0, 210.0), avail_w)
+            # 短前缀（「点击快捷方式：」等）单独占一行，正文从下一行起按整行宽度换行，最多三行
             colon = status.find("：")
             if 0 < colon <= 6:
                 prefix, body = status[:colon + 1], status[colon + 1:]
             else:
                 prefix, body = "", status
-            prefix_w = float(fm.horizontalAdvance(prefix))
-            body_w = max(20.0, layout_w - prefix_w)
-            row1 = ""
+            body_w = max(20.0, layout_w)
+            full_lines = 1 if prefix else 2
+            body_rows: list[str] = []
             idx = 0
-            while idx < len(body):
-                ch = body[idx]
-                if row1 and float(fm.horizontalAdvance(row1 + ch)) > body_w:
-                    break
-                row1 += ch
-                idx += 1
-            rows = [row1]
+            while idx < len(body) and len(body_rows) < full_lines:
+                row1 = ""
+                while idx < len(body):
+                    ch = body[idx]
+                    if row1 and float(fm.horizontalAdvance(row1 + ch)) > body_w:
+                        break
+                    row1 += ch
+                    idx += 1
+                body_rows.append(row1)
             if idx < len(body):
-                rows.append(str(fm.elidedText(body[idx:], Qt.TextElideMode.ElideRight, int(body_w))))
+                body_rows.append(str(fm.elidedText(body[idx:], Qt.TextElideMode.ElideRight, int(body_w))))
+            rows = ([prefix] if prefix else []) + body_rows
+            if not rows:
+                rows.append("")
             line_h = float(fm.boundingRect(
                 QRectF(0.0, 0.0, layout_w, 2000.0),
                 int(Qt.AlignmentFlag.AlignLeft.value) | int(Qt.TextFlag.TextWordWrap.value),
                 "测\n测").height()) / 2.0
-            block_w = prefix_w + max(float(fm.horizontalAdvance(row)) for row in rows)
+            block_w = max(float(fm.horizontalAdvance(row)) for row in rows)
             block_x = x1 - block_w
             top = 62.0 - line_h * len(rows) / 2.0
-            if prefix:
-                p.drawText(QRectF(block_x, top, prefix_w + 2.0, line_h), int(LEFT_ALIGN.value), prefix)
-            body_x = block_x + prefix_w
             for i, row in enumerate(rows):
-                p.drawText(QRectF(body_x, top + i * line_h, body_w + 2.0, line_h),
+                p.drawText(QRectF(block_x, top + i * line_h, block_w + 2.0, line_h),
                            int(LEFT_ALIGN.value), row)
 
         return extras

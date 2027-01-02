@@ -738,7 +738,19 @@ def _row_point(items, label: str) -> tuple[int, int] | None:
     exact = [pt for text, pt in items if _norm_text(text) == target]
     if exact:
         return exact[0]
-    return _find(items, label)
+    # 四个礼包行名两两很相似（「每日签到礼包」与「每周首签礼包」相似度 0.667），
+    # 绝不能用宽松模糊匹配串到别的礼包行，否则会把别行的「已领取」误判成本行状态
+    other_rows = {_norm_text(value) for value in GIFT_ROW_LABELS.values()}
+    best = None
+    best_score = 0.0
+    for text, pt in items:
+        cand = _norm_text(text)
+        if not cand or cand in other_rows or len(cand) < 3 or len(target) < 3:
+            continue
+        ratio = difflib.SequenceMatcher(None, cand, target).ratio()
+        if ratio >= 0.8 and ratio > best_score:
+            best_score, best = ratio, pt
+    return best
 
 
 def _row_gift_status(items, label: str) -> tuple[str | None, tuple[int, int] | None]:
@@ -787,10 +799,11 @@ def _check_gifts(items, pending):
 
 
 def _do_daily_sign(hwnd: int, rect, items, note, control: RunControl | None):
+    """点击「立即签到」；返回 (rect, items, 本次是否实际执行了签到)。"""
     sign_btn = _find(items, "立即签到")
     if sign_btn is None or _find(items, "已签到") is not None:
         note("今日已签到，无需重复签到")
-        return rect, items
+        return rect, items, False
     note("点击「立即签到」")
     _click(rect, sign_btn, control)
     _sleep(control, 1.5)
@@ -804,7 +817,7 @@ def _do_daily_sign(hwnd: int, rect, items, note, control: RunControl | None):
     if _find(items, "已签到") is None and _find(items, "签到成功") is None:
         raise StepError("每日签到未成功")
     note("每日签到成功")
-    return rect, items
+    return rect, items, True
 
 
 def _claim_and_reenter(hwnd: int, rect, items, note, control: RunControl | None):
@@ -839,7 +852,7 @@ def _run_welfare_page(hwnd: int, note, task_done, control: RunControl | None,
 
     rect, items = _enter_welfare_page(hwnd, note, control)
     report_days(items)
-    rect, items = _do_daily_sign(hwnd, rect, items, note, control)
+    rect, items, signed_now = _do_daily_sign(hwnd, rect, items, note, control)
     report_days(items)
     if not pending:
         return []
@@ -872,7 +885,9 @@ def _run_welfare_page(hwnd: int, note, task_done, control: RunControl | None,
     left = absorb(items, pending)
     if not left:
         return []
-    if day_done(items):
+    # 本次刚点过签到会让每日签到礼包自动变成「已领取」，此时其余礼包仍需一键领取，
+    # 不能当作「今日任务已完成」跳过；只有进入页面时就已领取才算今天已完成
+    if not signed_now and day_done(items):
         note("每日签到礼包已领取，今日任务已完成；直接检查其余任务状态")
         return finish(items, left)
 
@@ -886,7 +901,7 @@ def _run_welfare_page(hwnd: int, note, task_done, control: RunControl | None,
         left = absorb(items, left)
         if not left:
             return []
-        if day_done(items):
+        if not signed_now and day_done(items):
             note("每日签到礼包已领取，今日任务已完成；直接检查其余任务状态")
             return finish(items, left)
 
